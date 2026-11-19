@@ -156,6 +156,16 @@ uint32_t mfs_bucket_map_allocate(struct mfs_bucket_map* map, uint32_t bucketCoun
     uint32_t bucketLinkPrevious = MFS_ENDOFCHAIN;
     uint32_t firstFreeSize = 0;
 
+    // The previous allocation used the last free bucket.
+    if (map->next_free_bucket == MFS_ENDOFCHAIN) {
+        VLOG_ERROR("mfs-bucket-map", "mfs_bucket_map_allocate: partition is full, no buckets left for %u buckets\n", bucketCount);
+        *sizeOfFirstBucket = 0;
+        return MFS_ENDOFCHAIN;
+    }
+
+    // The walk below only reads the map until it reaches the run that is split
+    // or the last run needed, so a partition that is too full is detected before
+    // anything is written.
     while (bucketsLeft > 0) {
         uint32_t  sizeOfBucket = 0;
         uint32_t  sectorOffset = bucketLink / mapEntriesPerSector; // entry offset (sector)
@@ -212,7 +222,9 @@ uint32_t mfs_bucket_map_allocate(struct mfs_bucket_map* map, uint32_t bucketCoun
             bucketsLeft -= sizeOfBucket;
 
             if (bucketsLeft != 0 && bucketLink == MFS_ENDOFCHAIN) {
-                VLOG_FATAL("mfs-bucket-map", "mfs_bucket_map_allocate: out of sectors, partition is full.");
+                VLOG_ERROR("mfs-bucket-map", "mfs_bucket_map_allocate: partition is full, %u of %u buckets missing\n", bucketsLeft, bucketCount);
+                *sizeOfFirstBucket = 0;
+                return MFS_ENDOFCHAIN;
             }
         }
     }

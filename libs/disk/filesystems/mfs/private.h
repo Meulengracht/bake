@@ -29,6 +29,16 @@
 #define MFS_EXPANDSIZE 8
 #define MAPENTRY_SIZE  8
 
+// The name field of a file record. It starts at byte 0x44 of the record and
+// holds up to 300 bytes including the zero terminator, so a name can be at
+// most 299 bytes long. The 4 bytes before it (0x40) are the sparse map bucket.
+#define MFS_RECORD_NAME_OFFSET 0x44
+#define MFS_RECORD_NAME_SIZE   300
+
+// Master record field offsets (see __build_master_record in format.c).
+#define MFS_MASTER_CHECKSUM_OFFSET    8
+#define MFS_MASTER_FREE_BUCKET_OFFSET 76
+
 #define __KB 1024
 #define __MB (__KB * 1024)
 #define __GB (__MB * 1024)
@@ -125,7 +135,18 @@ extern void mfs_bucket_map_set_bucket_link(struct mfs_bucket_map* map, uint32_t 
 
 /**
  * @brief Allocates new buckets from the bucket map
+ * @return The first bucket of the allocated chain. MFS_ENDOFCHAIN if <bucketCount>
+ *         is zero, or if the partition does not have <bucketCount> free buckets left.
+ *         The map is not changed when the partition is too full.
  */
 extern uint32_t mfs_bucket_map_allocate(struct mfs_bucket_map* map, uint32_t bucketCount, uint32_t* sizeOfFirstBucket);
+
+/**
+ * @brief Writes the bucket map's current free bucket into the master record and its
+ *        mirror, and updates the master record checksum. Must be called after
+ *        allocating buckets, otherwise the first free bucket on disk still points
+ *        at buckets that are now in use.
+ */
+extern int mfs_update_master_record(struct mfs* mfs);
 
 #endif //!__PRIVATE_H__

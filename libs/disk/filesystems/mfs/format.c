@@ -24,7 +24,7 @@
 #include "private.h"
 
 #define __MIN(a, b) (((a) < (b)) ? (a) : (b))
-#define __BUCKET_SECTOR(b) ((mfs->reserved_sector_count) + (uint64_t)(b * mfs->bucket_size))
+#define __BUCKET_SECTOR(b) ((mfs->reserved_sector_count) + ((uint64_t)(b) * mfs->bucket_size))
 
 struct mfs* mfs_new(struct mfs_new_params* params)
 {
@@ -212,6 +212,50 @@ static int __build_master_record(
     return status;
 }
 
+int mfs_update_master_record(struct mfs* mfs)
+{
+    uint8_t* masterRecord;
+    uint32_t freeBucket;
+    uint32_t checksum;
+    int      status;
+
+    masterRecord = __new_buffer(mfs, 1);
+    status = mfs->ops.read(mfs->master_record_sector, masterRecord, 1, mfs->ops.op_context);
+    if (status) {
+        VLOG_ERROR("mfs", "mfs_update_master_record: failed to read primary record\n");
+        free(masterRecord);
+        return status;
+    }
+
+    // MFS_ENDOFCHAIN is stored as is when the partition is full.
+    freeBucket = mfs_bucket_map_next_free(mfs->map);
+    masterRecord[MFS_MASTER_FREE_BUCKET_OFFSET]     = (uint8_t)(freeBucket & 0xFF);
+    masterRecord[MFS_MASTER_FREE_BUCKET_OFFSET + 1] = (uint8_t)((freeBucket >> 8) & 0xFF);
+    masterRecord[MFS_MASTER_FREE_BUCKET_OFFSET + 2] = (uint8_t)((freeBucket >> 16) & 0xFF);
+    masterRecord[MFS_MASTER_FREE_BUCKET_OFFSET + 3] = (uint8_t)((freeBucket >> 24) & 0xFF);
+
+    // The checksum covers the whole sector except the checksum field itself.
+    checksum = __checksum(masterRecord, 512, MFS_MASTER_CHECKSUM_OFFSET, 4);
+    masterRecord[MFS_MASTER_CHECKSUM_OFFSET]     = (uint8_t)(checksum & 0xFF);
+    masterRecord[MFS_MASTER_CHECKSUM_OFFSET + 1] = (uint8_t)((checksum >> 8) & 0xFF);
+    masterRecord[MFS_MASTER_CHECKSUM_OFFSET + 2] = (uint8_t)((checksum >> 16) & 0xFF);
+    masterRecord[MFS_MASTER_CHECKSUM_OFFSET + 3] = (uint8_t)((checksum >> 24) & 0xFF);
+
+    status = mfs->ops.write(mfs->master_record_sector, masterRecord, 1, mfs->ops.op_context);
+    if (status) {
+        VLOG_ERROR("mfs", "mfs_update_master_record: failed to write primary record\n");
+        free(masterRecord);
+        return status;
+    }
+
+    status = mfs->ops.write(mfs->backup_master_record_sector, masterRecord, 1, mfs->ops.op_context);
+    if (status) {
+        VLOG_ERROR("mfs", "mfs_update_master_record: failed to write secondary record\n");
+    }
+    free(masterRecord);
+    return status;
+}
+
 static int __build_vbr(struct mfs* mfs)
 {
     // Initialize the MBR
@@ -359,6 +403,10 @@ int mfs_format(struct mfs* mfs)
     rootIndex = mfs_bucket_map_allocate(mfs->map, 8, &initialBucketSize);
     journalIndex = mfs_bucket_map_allocate(mfs->map, 8, &initialBucketSize);
     badBucketIndex = mfs_bucket_map_allocate(mfs->map, 1, &initialBucketSize);
+    if (rootIndex == MFS_ENDOFCHAIN || journalIndex == MFS_ENDOFCHAIN || badBucketIndex == MFS_ENDOFCHAIN) {
+        VLOG_ERROR("mfs", "mfs_format: partition is too small for the root directory, journal and bad-bucket list\n");
+        return -1;
+    }
     VLOG_DEBUG("mfs", "mfs_format: free bucket pointer after setup: %u\n", mfs_bucket_map_next_free(mfs->map));
     VLOG_DEBUG("mfs", "mfs_format: wiping root data\n");
 

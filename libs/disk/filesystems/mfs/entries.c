@@ -17,6 +17,7 @@
  */
 
 #include <chef/platform.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vlog.h>
@@ -25,7 +26,7 @@
 #include "private.h"
 
 #define __MIN(a, b) (((a) < (b)) ? (a) : (b))
-#define __BUCKET_SECTOR(b) ((mfs->reserved_sector_count) + (uint64_t)(b * mfs->bucket_size))
+#define __BUCKET_SECTOR(b) ((mfs->reserved_sector_count) + ((uint64_t)(b) * mfs->bucket_size))
 
 static uint8_t* __new_buffer(struct mfs* mfs, uint32_t sectorCount)
 {
@@ -89,37 +90,6 @@ static uint8_t* __read_sector(struct mfs* mfs, uint64_t sector, uint32_t count)
     return buffer;
 }
 
-static int __save_next_available_bucket(struct mfs* mfs)
-{
-    uint8_t* masterRecord;
-    uint32_t nextFree;
-    int      status;
-    
-    // Update the master-record to reflect the new index
-    masterRecord = __read_sector(mfs, mfs->master_record_sector, 1);
-    nextFree = mfs_bucket_map_next_free(mfs->map);
-    masterRecord[76] = (uint8_t)(nextFree & 0xFF);
-    masterRecord[77] = (uint8_t)((nextFree >> 8) & 0xFF);
-    masterRecord[78] = (uint8_t)((nextFree >> 16) & 0xFF);
-    masterRecord[79] = (uint8_t)((nextFree >> 24) & 0xFF);
-
-    status = mfs->ops.write(mfs->master_record_sector, masterRecord, 1, mfs->ops.op_context);
-    if (status) {
-        VLOG_ERROR("mfs", "__save_next_available_bucket: failed to write primary record\n");
-        free(masterRecord);
-        return status;
-    }
-
-    status = mfs->ops.write(mfs->backup_master_record_sector, masterRecord, 1, mfs->ops.op_context);
-    if (status) {
-        VLOG_ERROR("mfs", "__save_next_available_bucket: failed to write secondary record\n");
-        free(masterRecord);
-        return status;
-    }
-    free(masterRecord);
-    return 0;
-}
-
 static uint32_t __get_last_bucket(struct mfs* mfs, uint32_t start)
 {
     uint32_t bucketPtr = start;
@@ -140,7 +110,7 @@ static int __ensure_bucket_space(struct mfs* mfs, struct mfs_record* record, uin
     uint32_t bucketCount;
     uint32_t finalBucket;
 
-    if (size < record->allocated_size) {
+    if (size <= record->allocated_size) {
         return 0;
     }
 
@@ -155,6 +125,10 @@ static int __ensure_bucket_space(struct mfs* mfs, struct mfs_record* record, uin
     VLOG_DEBUG("mfs", "__ensure_bucket_space: allocating %u buckets\n", bucketCount);
    
     bucketAllocation = mfs_bucket_map_allocate(mfs->map, bucketCount, &initialBucketSize);
+    if (bucketAllocation == MFS_ENDOFCHAIN) {
+        VLOG_ERROR("mfs", "__ensure_bucket_space: failed to allocate %u buckets\n", bucketCount);
+        return -1;
+    }
     VLOG_DEBUG("mfs", "__ensure_bucket_space: allocated bucket %u\n", bucketAllocation);
 
     // Iterate to end of data chain, but keep a pointer to the previous
@@ -167,12 +141,14 @@ static int __ensure_bucket_space(struct mfs* mfs, struct mfs_record* record, uin
     }
 
     // Update the allocated size in cached
-    record->allocated_size += (bucketCount * mfs->bucket_size * mfs->bytes_per_sector);
+    record->allocated_size += ((uint64_t)bucketCount * mfs->bucket_size * mfs->bytes_per_sector);
 
-    // Initiate the bucket in the record if it was new
+    // Initiate the bucket in the record if it was new. The record stores the
+    // length of the first run only, the map holds the length of the rest. The
+    // allocation can be split over several runs when the free chain is.
     if (record->bucket == MFS_ENDOFCHAIN) {
         record->bucket = bucketAllocation;
-        record->bucket_length = bucketCount;
+        record->bucket_length = initialBucketSize;
     }
     return 0;
 }
@@ -187,28 +163,59 @@ static int __is_record_used(struct mfs_record* record)
     return record->flags & MFS_RECORD_FLAG_INUSE;
 }
 
-static int __record_name_length(const uint8_t* buffer, int offset)
+/**
+ * @brief Compares two record names the same way the Vali MFS driver does when it
+ *        looks up a path: letters A-Z match regardless of case. Two names that only
+ *        differ in case can therefore not be told apart by the driver.
+ */
+static int __record_names_equal(const char* left, const char* right)
 {
-    int length = 0;
-    while (buffer[offset + 68 + length] != 0) {
+    while (*left != '\0' && *right != '\0') {
+        if (tolower((unsigned char)*left) != tolower((unsigned char)*right)) {
+            return 0;
+        }
+        left++;
+        right++;
+    }
+    return *left == *right;
+}
+
+/**
+ * @brief Copies the name of the record at <offset> out of a directory buffer. The
+ *        name starts at byte 0x44 of the record (MFS_RECORD_NAME_OFFSET). A name that
+ *        fills the whole field has no zero terminator, so the copy stops at the end of
+ *        the field.
+ */
+static char* __record_name(const uint8_t* buffer, uint32_t offset)
+{
+    const uint8_t* field = &buffer[offset + MFS_RECORD_NAME_OFFSET];
+    size_t         length = 0;
+    char*          name;
+
+    while (length < MFS_RECORD_NAME_SIZE && field[length] != 0) {
         length++;
     }
-    return length;
+
+    name = malloc(length + 1);
+    if (name == NULL) {
+        VLOG_FATAL("mfs", "__record_name: could not allocate memory for record name\n");
+    }
+    memcpy(name, field, length);
+    name[length] = '\0';
+    return name;
 }
 
-static char* __record_name(const uint8_t* buffer, int offset)
-{
-    int length = __record_name_length(buffer, offset);
-    return platform_strdup(&buffer[offset + 64]);
-}
-
+/**
+ * @brief Parses the record at <offset> of a directory buffer. The returned record
+ *        owns its name, release it with __delete_record.
+ */
 static struct mfs_record* __parse_record(const uint8_t* buffer, uint32_t offset, uint32_t directoryBucket, uint32_t directoryBucketLength)
 {
     struct mfs_record* record;
 
     record = calloc(1, sizeof(struct mfs_record));
     if (record == NULL) {
-        return NULL;
+        VLOG_FATAL("mfs", "__parse_record: could not allocate memory for record\n");
     }
 
     record->name = __record_name(buffer, offset);
@@ -224,16 +231,32 @@ static struct mfs_record* __parse_record(const uint8_t* buffer, uint32_t offset,
     return record;
 }
 
+/**
+ * @brief Writes <record> into the record at <offset> of a directory buffer.
+ *        Precondition: the name is shorter than MFS_RECORD_NAME_SIZE bytes.
+ */
 static void __write_record(uint8_t* buffer, uint32_t offset, struct mfs_record* record)
 {
-    // copy name + terminating null
-    memcpy(&buffer[offset + 68], record->name, strlen(record->name) + 1);
+    // Clear the whole name field first, so no bytes of a longer, older name are
+    // left behind after the zero terminator.
+    memset(&buffer[offset + MFS_RECORD_NAME_OFFSET], 0, MFS_RECORD_NAME_SIZE);
+    memcpy(&buffer[offset + MFS_RECORD_NAME_OFFSET], record->name, strlen(record->name));
 
     *((uint32_t*)&buffer[offset]) = record->flags;
     *((uint32_t*)&buffer[offset + 4]) = record->bucket;
     *((uint32_t*)&buffer[offset + 8]) = record->bucket_length;
     *((uint64_t*)&buffer[offset + 48]) = record->size;
     *((uint64_t*)&buffer[offset + 56]) = record->allocated_size;
+}
+
+static void __delete_record(struct mfs_record* record)
+{
+    if (record == NULL) {
+        return;
+    }
+
+    free((void*)record->name);
+    free(record);
 }
 
 static struct mfs_record* __find_record(struct mfs* mfs, uint32_t directoryBucket, const char* name)
@@ -243,17 +266,15 @@ static struct mfs_record* __find_record(struct mfs* mfs, uint32_t directoryBucke
     for (;;) {
         uint32_t bucketLink   = mfs_bucket_map_bucket_info(mfs->map, currentBucket, &bucketLength);
         uint8_t* bucketBuffer = __read_sector(mfs, __BUCKET_SECTOR(currentBucket), mfs->bucket_size * bucketLength);
-        
+
         uint32_t bytesToIterate = mfs->bucket_size * mfs->bytes_per_sector * bucketLength;
         for (uint32_t i = 0; i < bytesToIterate; i += MFS_RECORDSIZE) {
             struct mfs_record* record = __parse_record(bucketBuffer, i, currentBucket, bucketLength);
-            if (!__is_record_used(record)) {
-                continue;
-            }
-            if (strcmp(record->name, name) == 0) {
+            if (__is_record_used(record) && __record_names_equal(record->name, name)) {
                 free(bucketBuffer);
                 return record;
             }
+            __delete_record(record);
         }
         free(bucketBuffer);
 
@@ -268,9 +289,15 @@ static struct mfs_record* __find_record(struct mfs* mfs, uint32_t directoryBucke
 static int __initiate_directory_record(struct mfs* mfs, struct mfs_record* record)
 {
     uint32_t initialBucketSize = 0;
-    uint32_t bucket = mfs_bucket_map_allocate(mfs->map, MFS_EXPANDSIZE, &initialBucketSize);
+    uint32_t bucket;
     uint8_t* buffer;
     int      status;
+
+    bucket = mfs_bucket_map_allocate(mfs->map, MFS_EXPANDSIZE, &initialBucketSize);
+    if (bucket == MFS_ENDOFCHAIN) {
+        VLOG_ERROR("mfs", "__initiate_directory_record: failed to allocate %u buckets for directory\n", MFS_EXPANDSIZE);
+        return -1;
+    }
 
     // Wipe the new bucket to zeros
     buffer = __new_buffer(mfs, mfs->bucket_size * initialBucketSize);
@@ -286,12 +313,22 @@ static int __initiate_directory_record(struct mfs* mfs, struct mfs_record* recor
     return 0;
 }
 
+/**
+ * @brief Adds a new run of zeroed buckets to the end of a directory chain.
+ * @return The first bucket of the new run, or MFS_ENDOFCHAIN if the partition is full.
+ */
 static uint32_t __expand_directory(struct mfs* mfs, uint32_t lastBucket)
 {
     uint32_t initialBucketSize = 0;
-    uint32_t bucket = mfs_bucket_map_allocate(mfs->map, MFS_EXPANDSIZE, &initialBucketSize);
+    uint32_t bucket;
     uint8_t* buffer;
     int      status;
+
+    bucket = mfs_bucket_map_allocate(mfs->map, MFS_EXPANDSIZE, &initialBucketSize);
+    if (bucket == MFS_ENDOFCHAIN) {
+        VLOG_ERROR("mfs", "__expand_directory: failed to allocate %u buckets for directory\n", MFS_EXPANDSIZE);
+        return MFS_ENDOFCHAIN;
+    }
 
     mfs_bucket_map_set_bucket_link(mfs->map, lastBucket, bucket);
 
@@ -322,13 +359,18 @@ static void __update_record(struct mfs* mfs, struct mfs_record* record)
     free(buffer);
 }
 
+/**
+ * @brief Creates a record named <recordName> in the first unused record of the
+ *        directory, and expands the directory when all records are in use.
+ *        The returned record holds its own copy of <recordName>.
+ */
 static struct mfs_record* __create_record(struct mfs* mfs, uint32_t directoryBucket, const char* recordName, enum mfs_record_flags flags)
 {
     uint32_t bucketLength = 0;
     uint32_t currentBucket = directoryBucket;
     int      status;
     VLOG_DEBUG("mfs", "__create_record(%u, %s)\n", directoryBucket, recordName);
-    
+
     for (;;) {
         VLOG_DEBUG("mfs", "__create_record: retrieving link and length of bucket %u\n", currentBucket);
         uint32_t bucketLink = mfs_bucket_map_bucket_info(mfs->map, currentBucket, &bucketLength);
@@ -339,14 +381,25 @@ static struct mfs_record* __create_record(struct mfs* mfs, uint32_t directoryBuc
         for (uint32_t i = 0; i < bytesToIterate; i += MFS_RECORDSIZE) {
             struct mfs_record* record;
             VLOG_DEBUG("mfs", "__create_record: parsing record %u\n", i);
-            
+
             record = __parse_record(bucketBuffer, i, currentBucket, bucketLength);
             if (__is_record_used(record)) {
+                __delete_record(record);
                 continue;
             }
+            free(bucketBuffer);
 
+            // Replace the name parsed from the unused record with a copy of the
+            // new name. The caller may release <recordName> before the record
+            // is written again.
             VLOG_DEBUG("mfs", "__create_record: record %u was available\n", i);
-            record->name = recordName;
+            free((void*)record->name);
+            record->name = platform_strdup(recordName);
+            if (record->name == NULL) {
+                VLOG_ERROR("mfs", "__create_record: failed to copy name %s\n", recordName);
+                free(record);
+                return NULL;
+            }
             record->flags = flags | MFS_RECORD_FLAG_INUSE;
             record->bucket = MFS_ENDOFCHAIN;
             record->bucket_length = 0;
@@ -356,15 +409,21 @@ static struct mfs_record* __create_record(struct mfs* mfs, uint32_t directoryBuc
                 status = __initiate_directory_record(mfs, record);
                 if (status) {
                     VLOG_ERROR("mfs", "__create_record: failed to initiate directory %s\n", recordName);
+                    __delete_record(record);
                     return NULL;
                 }
             }
             __update_record(mfs, record);
             return record;
         }
+        free(bucketBuffer);
 
         if (bucketLink == MFS_ENDOFCHAIN) {
             currentBucket = __expand_directory(mfs, currentBucket);
+            if (currentBucket == MFS_ENDOFCHAIN) {
+                VLOG_ERROR("mfs", "__create_record: failed to expand directory for %s\n", recordName);
+                return NULL;
+            }
         } else {
             currentBucket = bucketLink;
         }
@@ -372,25 +431,26 @@ static struct mfs_record* __create_record(struct mfs* mfs, uint32_t directoryBuc
     return NULL;
 }
 
-static void __delete_record(struct mfs_record* record)
-{
-    if (record == NULL) {
-        return;
-    }
-
-    free((void*)record->name);
-    free(record);
-}
-
 static struct mfs_record* __create_path(struct mfs* mfs, uint32_t directoryBucket, const char* path, enum mfs_record_flags fileFlags)
 {
     char*    safePath = __safe_path(path);
     char**   tokens;
     uint32_t startBucket;
-    VLOG_DEBUG("mfs", "__create_path(%u, %s)\n", directoryBucket, safePath);
+    VLOG_DEBUG("mfs", "__create_path(%u, %s)\n", directoryBucket, path);
+
+    if (safePath == NULL) {
+        VLOG_ERROR("mfs", "__create_path: failed to normalize path %s\n", path);
+        return NULL;
+    }
 
     // split path into tokens
     tokens = strsplit(safePath, '/');
+    if (tokens == NULL) {
+        VLOG_ERROR("mfs", "__create_path: failed to split path %s\n", safePath);
+        free(safePath);
+        return NULL;
+    }
+
     startBucket = directoryBucket;
     for (int i = 0; tokens[i] != NULL; i++) {
         const char*        token = tokens[i];
@@ -403,6 +463,13 @@ static struct mfs_record* __create_path(struct mfs* mfs, uint32_t directoryBucke
             continue;
         }
 
+        // the name field must also hold the zero terminator
+        if (strlen(token) >= MFS_RECORD_NAME_SIZE) {
+            VLOG_ERROR("mfs", "__create_path: name %s in path %s is longer than %d bytes\n",
+                token, safePath, MFS_RECORD_NAME_SIZE - 1);
+            break;
+        }
+
         // find the token in the bucket
         record = __find_record(mfs, startBucket, token);
         if (record == NULL) {
@@ -411,6 +478,10 @@ static struct mfs_record* __create_path(struct mfs* mfs, uint32_t directoryBucke
                 VLOG_ERROR("mfs", "__create_path: failed to create record %s in path %s\n", token, safePath);
                 break;
             }
+        } else if (strcmp(record->name, token) != 0) {
+            // The driver cannot tell the two names apart, so they share one record.
+            VLOG_WARNING("mfs", "__create_path: %s in path %s uses the existing record %s, names differ only in case\n",
+                token, safePath, record->name);
         }
 
         // make sure record is a directory, should be if we just
@@ -424,6 +495,7 @@ static struct mfs_record* __create_path(struct mfs* mfs, uint32_t directoryBucke
         // successful termination condition
         if (isLast) {
             strsplit_free(tokens);
+            free(safePath);
             return record;
         }
 
@@ -431,6 +503,7 @@ static struct mfs_record* __create_path(struct mfs* mfs, uint32_t directoryBucke
         __delete_record(record);
     }
     strsplit_free(tokens);
+    free(safePath);
     return NULL;
 }
 
@@ -454,16 +527,23 @@ static struct mfs_record* __find_path(struct mfs* mfs, uint32_t directoryBucket,
     char*              safePath = __safe_path(path);
     uint32_t           startBucket;
     char**             tokens;
-    VLOG_DEBUG("mfs", "__find_path(%u, %s)\n", directoryBucket, safePath);
+    VLOG_DEBUG("mfs", "__find_path(%u, %s)\n", directoryBucket, path);
 
     // If the root path was specified (/ or empty), then we must fake the root
     // record for MFS
     if (safePath == NULL || strlen(safePath) == 0) {
+        free(safePath);
         return __create_root_record();
     }
 
     // split path into tokens
     tokens = strsplit(safePath, '/');
+    if (tokens == NULL) {
+        VLOG_ERROR("mfs", "__find_path: failed to split path %s\n", safePath);
+        free(safePath);
+        return NULL;
+    }
+
     startBucket = directoryBucket;
     for (int i = 0; tokens[i] != NULL; i++) {
         const char* token = tokens[i];
@@ -496,32 +576,37 @@ static struct mfs_record* __find_path(struct mfs* mfs, uint32_t directoryBucket,
         startBucket = record->bucket;
     }
     strsplit_free(tokens);
+    free(safePath);
     return record;
+}
+
+static int __write_file_data(struct mfs* mfs, struct mfs_record* record, const uint8_t* data, size_t length)
+{
+    int status;
+
+    status = __ensure_bucket_space(mfs, record, length);
+    if (status) {
+        VLOG_ERROR("mfs", "__write_file_data: failed to allocate space for %s\n", record->name);
+        return status;
+    }
+
+    status = __fill_bucket_chain(mfs, record->bucket, record->bucket_length, data, length);
+    if (status) {
+        VLOG_ERROR("mfs", "__write_file_data: failed to write data of %s\n", record->name);
+        return status;
+    }
+
+    // Update the record
+    record->size = (uint64_t)length;
+    __update_record(mfs, record);
+    return 0;
 }
 
 int mfs_create_file(struct mfs* mfs, const char* path, enum mfs_record_flags flags, uint8_t* data, size_t length)
 {
     struct mfs_record* record;
-    int                status;
-    uint64_t           sectorsRequired;
-    uint32_t           bucketsRequired;
-
-    sectorsRequired = 0;
-    bucketsRequired = 0;
-
-    if (data != NULL) {
-        // Calculate number of sectors required
-        sectorsRequired = (uint64_t)length / mfs->bytes_per_sector;
-        if (((uint64_t)length % mfs->bytes_per_sector) > 0) {
-            sectorsRequired++;
-        }
-
-        // Calculate the number of buckets required
-        bucketsRequired = (uint32_t)(sectorsRequired / mfs->bucket_size);
-        if ((sectorsRequired % mfs->bucket_size) > 0) {
-            bucketsRequired++;
-        }
-    }
+    int                status = 0;
+    int                masterStatus;
 
     // Locate the record
     record = __find_path(mfs, mfs->root_bucket, path);
@@ -529,27 +614,27 @@ int mfs_create_file(struct mfs* mfs, const char* path, enum mfs_record_flags fla
         VLOG_DEBUG("mfs", "mfs_create_file: /%s is a new %s\n", path, ((flags & MFS_RECORD_FLAG_DIRECTORY) ? "directory" : "file"));
         record = __create_path(mfs, mfs->root_bucket, path, flags);
         if (record == NULL) {
-            VLOG_ERROR("mfs", "mfs_create_file: the creation info returned null, somethings wrong\n");
-            return -1;
+            VLOG_ERROR("mfs", "mfs_create_file: failed to create /%s\n", path);
+            status = -1;
         }
     }
 
-    if (data != NULL) {
-        status = __ensure_bucket_space(mfs, record, length);
-        if (status) {
-            return status;
-        }
-        
-        status = __fill_bucket_chain(mfs, record->bucket, record->bucket_length, data, length);
-        if (status) {
-            return status;
-        }
-
-        // Update the record
-        record->size = (uint64_t)length;
-        __update_record(mfs, record);
+    if (record != NULL && data != NULL) {
+        status = __write_file_data(mfs, record, data, length);
     }
-    return 0;
+    __delete_record(record);
+
+    // Creating the path and writing the data allocate buckets, also when a
+    // later step failed. Move the free bucket of the master record past them,
+    // or the next allocation on the partition hands out buckets in use.
+    masterStatus = mfs_update_master_record(mfs);
+    if (masterStatus) {
+        VLOG_ERROR("mfs", "mfs_create_file: failed to update the master record after /%s\n", path);
+        if (status == 0) {
+            status = masterStatus;
+        }
+    }
+    return status;
 }
 
 int mfs_create_directory(struct mfs* mfs, const char* path)
