@@ -256,7 +256,15 @@ static int __write_gpt_tables(struct chef_diskbuilder* builder)
     header->partition_array_crc32 = __calculate_crc32((unsigned char*)table, builder->partitions.count * __GPT_ENTRY_SIZE);
     header->header_crc32 = __calculate_crc32(headerSector, __GPT_HEADER_SIZE);
 
-    // just write the main header and the table
+    // The primary header goes in LBA 1 and the table follows it from LBA 2.
+    // The protective MBR before it is only 512 bytes, so with larger sectors
+    // the stream is not at LBA 1 yet and must be moved there.
+    if (fseek(builder->image_stream, (long)builder->disk_geometry.bytes_per_sector, SEEK_SET)) {
+        VLOG_ERROR("disk", "__write_gpt_tables: failed to seek to the primary gpt header\n");
+        status = -1;
+        goto cleanup;
+    }
+
     written = fwrite(header, 1, builder->disk_geometry.bytes_per_sector, builder->image_stream);
     if (written != builder->disk_geometry.bytes_per_sector) {
         VLOG_ERROR("disk", "__write_gpt_tables: failed write primary gpt header\n");
