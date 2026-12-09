@@ -68,7 +68,7 @@ wait_for_dummy_store() {
     return 1
 }
 
-# Seed the dummy store with a package blob using the three-step publish API.
+# Seed the dummy store with a package blob and wait for its publication.
 #
 # Usage: seed_dummy_store PUBLISHER NAME PLATFORM ARCH CHANNEL MAJOR MINOR PATCH PACK_FILE [PROOF_FILE]
 #
@@ -161,6 +161,24 @@ EOF
         "${DUMMY_STORE_URL}/package/publish/complete?key=${token}&channel=${channel}" 2>&1)
     if [[ $? -ne 0 ]]; then
         echo "ERROR: seed_dummy_store: complete failed: $complete_response" >&2
+        return 1
+    fi
+
+    local state response attempt
+    for ((attempt=0; attempt<50; attempt++)); do
+        response=$(curl -fsS --max-time 5 -G \
+            -H "Authorization: Bearer test-token" \
+            --data-urlencode "publisher=$publisher" --data-urlencode "name=$name" \
+            --data-urlencode "revision=$revision" "$DUMMY_STORE_URL/package/publish/status") || return 1
+        state=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' <<<"$response") || return 1
+        case "$state" in
+            published) break ;;
+            queued|hashing|publishing) sleep 0.1 ;;
+            *) echo "ERROR: seed_dummy_store: unexpected publish status: $response" >&2; return 1 ;;
+        esac
+    done
+    if [[ "$state" != published ]]; then
+        echo "ERROR: seed_dummy_store: revision $revision still $state" >&2
         return 1
     fi
 

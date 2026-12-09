@@ -28,11 +28,11 @@
 #include <string.h>
 
 extern int  account_login_setup(void);
-extern void account_publish_setup(void);
 
 static void __print_help(void)
 {
     printf("Usage: order publish <pack-path> [options]\n");
+    printf("Waits for the submitted revision. Ctrl-C stops waiting, not server-side publication.\n");
     printf("Options:\n");
     printf("  -p, --publisher\n");
     printf("      The publisher that the package should be published under, defaults only if there is one publisher\n");
@@ -42,10 +42,9 @@ static void __print_help(void)
     printf("      Print this help message\n");
 }
 
-static int __ensure_publisher_valid(char** publisherNameOut)
+static int __ensure_publisher_valid(const char* requested, char** publisherNameOut)
 {
     struct chef_account* account;
-    int                  verified = 0;
     int                  status;
 
     status = chef_account_get(&account);
@@ -55,48 +54,49 @@ static int __ensure_publisher_valid(char** publisherNameOut)
 
     // verify account status is active
     if (chef_account_status(account) != CHEF_ACCOUNT_STATUS_ACTIVE) {
-        printf("account has been suspended, you are not allowed to publish new packages\n");
-        errno = EACCES;
-        return -1;
+        fprintf(stderr, "account has been suspended, you are not allowed to publish new packages\n");
+        status = -EPERM;
+        goto cleanup;
     }
 
     // if publisher is NULL, then we see if there is just one
-    if (*publisherNameOut == NULL) {
+    if (requested == NULL) {
         struct chef_publisher* publisher;
         if (chef_account_publisher_count(account) > 1)  {
             fprintf(stderr, "order: a publisher was not specified and one could not be inferred\n");
-            return -1;
+            status = -EINVAL;
+            goto cleanup;
         }
         
         publisher = chef_account_publisher(account, 0);
         if (publisher == NULL) {
             fprintf(stderr, "order: no publisher for the package\n");
-            return -1;
+            status = -EINVAL;
+            goto cleanup;
         }
-        *publisherNameOut = platform_strdup(chef_publisher_name(publisher));
+        requested = chef_publisher_name(publisher);
     }
 
     for (int i = 0; i < chef_account_publisher_count(account); i++) {
         struct chef_publisher* publisher = chef_account_publisher(account, i);
-        if (strcmp(*publisherNameOut, chef_publisher_name(publisher)) == 0) {
+        const char* name = chef_publisher_name(publisher);
+        if (name != NULL && requested != NULL && strcmp(requested, name) == 0) {
             if (chef_publisher_verified_status(publisher) != CHEF_ACCOUNT_VERIFIED_STATUS_VERIFIED) {
                 fprintf(stderr, "order: publisher name has not been verified yet, please wait for verification status to be approved\n");
-                errno = EACCES;
-                return -1;
+                status = -EPERM;
+                goto cleanup;
             }
-            verified = 1;
-            break;
+            *publisherNameOut = platform_strdup(name);
+            status = *publisherNameOut == NULL ? -ENOMEM : 0;
+            goto cleanup;
         }
     }
 
-    if (verified == 0) {
-        fprintf(stderr, "order: publisher name was invalid\n");
-        errno = EACCES;
-        return -1;
-    }
-
+    fprintf(stderr, "order: publisher name was invalid\n");
+    status = -EINVAL;
+cleanup:
     chef_account_free(account);
-    return 0;
+    return status;
 }
 
 int publish_main(int argc, char** argv)
@@ -104,7 +104,9 @@ int publish_main(int argc, char** argv)
     struct chef_publish_params    params    = { 0 };
     struct chef_package_manifest* manifest  = NULL;
     char*                         packPath  = NULL;
+    char*                         requested = NULL;
     char*                         publisher = NULL;
+    int                           retriedLogin = 0;
     int                           status;
 
     // set default channel
@@ -115,8 +117,16 @@ int publish_main(int argc, char** argv)
             __print_help();
             return 0;
         } else if (!__parse_string_switch(argv, argc, &i, "-c", 2, "--channel", 9, NULL, (char**)&params.channel)) {
+            if (params.channel == NULL || params.channel[0] == '\0') {
+                fprintf(stderr, "order: missing channel\n");
+                return -1;
+            }
             continue;
-        } else if (!__parse_string_switch(argv, argc, &i, "-p", 2, "--publisher", 11, NULL, &publisher)) {
+        } else if (!__parse_string_switch(argv, argc, &i, "-p", 2, "--publisher", 11, NULL, &requested)) {
+            if (requested == NULL || requested[0] == '\0') {
+                fprintf(stderr, "order: missing publisher\n");
+                return -1;
+            }
             continue;
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "order: unknown option '%s' for 'publish'\n", argv[i]);
@@ -159,8 +169,8 @@ int publish_main(int argc, char** argv)
     // initialize chefclient
     status = chefclient_initialize();
     if (status != 0) {
-        fprintf(stderr, "failed to initialize chefclient: %s\n", strerror(errno));
-        return -1;
+        fprintf(stderr, "failed to initialize chefclient\n");
+        goto cleanup;
     }
     atexit(chefclient_cleanup);
 
@@ -168,38 +178,31 @@ int publish_main(int argc, char** argv)
     // expired
     while (1) {
         // ensure we are logged in
-        if (account_login_setup()) {
-            fprintf(stderr, "order: failed to login: %s\n", strerror(errno));
-            return -1;
+        status = account_login_setup();
+        if (status != 0) {
+            fprintf(stderr, "order: failed to login\n");
+            break;
         }
 
-        status = __ensure_publisher_valid(&publisher);
+        status = __ensure_publisher_valid(requested, &publisher);
         if (status) {
-            if (status == -EACCES) {
+            if (status == -EACCES && !retriedLogin && getenv("CHEF_API_KEY") == NULL) {
+                retriedLogin = 1;
                 chefclient_logout();
                 continue;
             }
-            printf("failed to setup neccessary account information: %s\n", strerror(-status));
+            fprintf(stderr, "order: could not validate the publishing account\n");
             break;
         }
         params.publisher = publisher;
 
         // publish the package
         status = chefclient_pack_publish(&params, packPath);
-        if (status != 0) {
-            free(publisher);
-            printf("failed to publish package: %s\n", strerror(errno));
-            break;
-        }
-
-        printf("package has been added to the publish queue, it can take up to 10 minuttes "
-               "before the package has been published, it depends on the server load and size "
-               "of the package. You can check when the package version has changed by running\n"
-               "'order info %s/%s'\n", publisher, manifest->name);
-        free(publisher);
         break;
     }
 
+cleanup:
+    free(publisher);
     chef_package_manifest_free(manifest);
     return status;
 }

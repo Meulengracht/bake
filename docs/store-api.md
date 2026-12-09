@@ -537,15 +537,19 @@ For more information, see [PROOF_FORMAT.md](PROOF_FORMAT.md).
 
 ## Package Publish Workflow
 
-Publishing a package is a three-step process:
+Publishing has a data transfer followed by asynchronous finalization:
 
 ```
 1. POST /package/publish/initiate   →  receive upload-token + revision
 2. POST /package/publish/upload     →  stream the package file
-3. POST /package/publish/complete   →  finalize and assign to a channel
+3. POST /package/publish/complete   →  queue finalization of that revision
+4. GET  /package/publish/status     →  poll that revision until published or failed
 ```
 
-All three steps require authentication.
+All four steps require authentication. Upgrade publishing clients together with the store:
+an old `order` expecting synchronous completion cannot interpret `202 Accepted`.
+Drain in-flight publishes before switching API replicas; do not run old and new
+finalization handlers against the same uploads.
 
 ---
 
@@ -629,15 +633,8 @@ Upload the package file. Uses `multipart/form-data` encoding.
 
 #### Response `200 OK`
 
-```json
-{
-  "status": "string"
-}
-```
-
-| Field | Type | Description |
-|---|---|---|
-| `status` | string | Upload status message |
+The store acknowledges the uploaded bytes with a plain-text message. This
+response does not mean the revision is published.
 
 #### Error responses
 
@@ -649,7 +646,8 @@ Upload the package file. Uses `multipart/form-data` encoding.
 
 ### POST /package/publish/complete
 
-Finalize the publish and assign the package revision to a release channel, making it available for download.
+Request finalization of the uploaded revision on the specified channel. Acceptance is
+durable; disconnecting or interrupting the CLI does not cancel the job.
 
 **🔒 Auth required**
 
@@ -664,15 +662,51 @@ Finalize the publish and assign the package revision to a release channel, makin
 
 Empty body.
 
-#### Response `200 OK`
+#### Response `202 Accepted`
 
-Empty body on success.
+```json
+{"revision":42,"channel":"stable","state":"queued"}
+```
+
+`Location` identifies the same-origin status endpoint and `Retry-After` gives the
+poll interval in seconds. Repeating completion for the same upload and channel
+returns the existing status (`202` while active, `200` when terminal), not a new job.
 
 #### Error responses
 
 | Code | Condition |
 |---|---|
-| `401` | Not authenticated or invalid upload token |
+| `400` | Channel is invalid or package has not been uploaded |
+| `401` | Not authenticated |
+| `404` | Unknown or inaccessible upload |
+| `409` | Conflicting upload state or channel |
+
+---
+
+### GET /package/publish/status
+
+**🔒 Owner authentication required.** Supply `publisher`, `name`, and the numeric
+`revision` returned by initiation. This is the status of an individual publish,
+not the current revision of a channel. The URL does not contain an upload token.
+
+Example: `GET /package/publish/status?publisher=vali&name=clang-cc&revision=42`
+
+A `200` means the lookup succeeded. An uploaded revision that has not been submitted
+has state `uploaded` and no bound channel. After acceptance, expect `queued`,
+`hashing`, or `publishing`; clients need not observe every intermediate phase.
+Honor `Retry-After` on active responses. Only `published` indicates success:
+
+```json
+{"revision":42,"channel":"stable","state":"published"}
+```
+
+`failed` is terminal; its `error` contains a code and a safe message. `401` means
+authentication is required; `404` means the revision is unknown or inaccessible.
+If the completion reply is lost, check status first. Only if the revision is still
+`uploaded` should the client resubmit the **same** completion request; do not
+re-initiate or re-upload. On persistent connection failure the outcome is unknown.
+Concurrent jobs on the same channel/platform/architecture cannot move its current
+revision backwards.
 
 ---
 

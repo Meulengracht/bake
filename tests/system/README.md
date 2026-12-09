@@ -164,7 +164,7 @@ steps not yet implemented.
 Validates the dummy store itself at a basic workflow level.
 
 - Starts an isolated dummy store instance (`tests/system/lib/dummy-store.py`)
-- Seeds a synthetic package via the three-step publish API
+- Seeds a synthetic package and polls until the revision is published
 - Downloads the package back via `GET /package/download`
 - Queries via `GET /package/find` and `GET /package/info`
 - Verifies downloaded content matches the seeded content
@@ -206,9 +206,19 @@ of the Chef Store API consumed by `libs/chefclient` and `daemons/served`.
 | `GET /package/proof` | Returns placeholder proof blob |
 | `POST /package/publish/initiate` | Allocates revision and upload token |
 | `POST /package/publish/upload` | Accepts raw binary or multipart upload |
-| `POST /package/publish/complete` | Finalises publish and assigns channel |
+| `POST /package/publish/complete` | Queues finalization, returns 202 while active |
+| `GET /package/publish/status` | Reports the state of one publisher/package/revision |
 | `GET /account/publisher` | Stub response (for proof resolution path) |
 | `GET /account/me` | Stub response (requires any Bearer token) |
+
+To exercise the real CLI's phase polling, lost submission/reply, failed job,
+transient and persistent polling errors, and Ctrl-C, supply a tiny real test
+pack (at most 1 MiB). Each case starts its own loopback store and uses dummy
+credentials. Nothing is published to the live store.
+
+```bash
+python3 tests/system/cases/order-publish.py build/bin/order /path/to/hello-world.pack
+```
 
 ### Authentication
 
@@ -230,6 +240,7 @@ This allows tests to exercise authenticated endpoints without real credentials.
       rev/<revision>/
         package.pack     — binary blob
         proof.bin        — placeholder proof
+        status.json      — per-revision publish status, including terminal outcomes
   uploads/
     <token>.json         — pending upload metadata
     <token>.pack         — pending upload blob
@@ -254,7 +265,7 @@ source tests/system/lib/store.sh
 start_dummy_store 9876 /tmp/store-root /tmp/store.log
 wait_for_dummy_store
 
-# Seed a package (three-step publish)
+# Seed a package and wait for publication
 revision=$(seed_dummy_store \
     "mypublisher" "mypackage" \
     "linux" "amd64" "stable" \

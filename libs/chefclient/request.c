@@ -18,7 +18,8 @@
 
 #include <errno.h>
 #include <chef/client.h>
-#include "../private.h"
+#include "private.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vlog.h>
@@ -35,9 +36,17 @@ static size_t __response_writer(char *data, size_t size, size_t nmemb, struct ch
 
     // make sure buffer is still large enough, otherwise lets reallocate
     // and we always leave 1 byte for zero termination
-    if ((request->response_index + length) >= (request->response_length - 1)) {
-        request->response_length = request->response_index + length + 1;
-        request->response = realloc(request->response, request->response_length);
+    if (length >= SIZE_MAX - request->response_index) {
+        return 0;
+    }
+    if (request->response_index + length >= request->response_length) {
+        size_t capacity = request->response_index + length + 1;
+        char* response = realloc(request->response, capacity);
+        if (response == NULL) {
+            return 0;
+        }
+        request->response = response;
+        request->response_length = capacity;
     }
 
     memcpy(request->response + request->response_index, data, length);
@@ -115,6 +124,7 @@ CURLcode chef_request_execute(struct chef_request* request)
 
     code = curl_easy_perform(request->curl);
     if (code != CURLE_OK) {
+        errno = code == CURLE_OPERATION_TIMEDOUT ? ETIMEDOUT : EIO;
         VLOG_ERROR("chef-client", "chef_request_execute: curl_easy_perform() failed: %s\n", curl_easy_strerror(code));
     }
     return code;

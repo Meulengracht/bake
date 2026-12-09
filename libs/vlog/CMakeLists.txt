@@ -32,6 +32,7 @@ if(VLOG_BUILD_TESTS)
     vlog_add_test(vlog_text_sink_decoration_options_test test_text_sink_decoration_options.c)
     vlog_add_test(vlog_sink_remove_stops_output_test test_sink_remove_stops_output.c)
     vlog_add_test(vlog_step_lifecycle_test test_step_lifecycle.c)
+    vlog_add_test(vlog_renderer_shutdown_test test_renderer_shutdown.c)
 
     # These rely on fork()/posix_openpt() and are POSIX-only; they cannot run on Windows.
     if(NOT WIN32)

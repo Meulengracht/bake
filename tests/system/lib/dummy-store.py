@@ -16,6 +16,7 @@ libs/chefclient and daemons/served:
     POST /package/publish/initiate
     POST /package/publish/upload
     POST /package/publish/complete
+    GET  /package/publish/status
     GET  /account/publisher    (returns a stub publisher for test use)
     GET  /account/me           (returns a stub account)
 
@@ -36,12 +37,12 @@ Authentication:
     tests do not need to obtain real credentials.
 
 Seeding:
-    Use the three-step publish API (initiate → upload → complete) to seed
-    the store before running tests.  A convenience script wrapper is provided
-    in tests/system/lib/store.sh.
+    Initiate, upload, request completion, then poll for publication before
+    running tests. A convenience wrapper is provided in tests/system/lib/store.sh.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.server
 import json
 import os
@@ -50,7 +51,7 @@ import sys
 import threading
 import time
 import uuid
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode
 
 
 # ---------------------------------------------------------------------------
@@ -88,14 +89,17 @@ def _load_meta(root, publisher, name):
 def _save_meta(root, publisher, name, meta):
     pkg_dir = _pkg_dir(root, publisher, name)
     os.makedirs(pkg_dir, exist_ok=True)
-    with open(_meta_path(root, publisher, name), "w") as f:
-        json.dump(meta, f, indent=2)
+    _write_json(_meta_path(root, publisher, name), meta)
 
 
-def _next_revision(meta):
-    if not meta.get("revisions"):
-        return 1
-    return max(r["version"]["revision"] for r in meta["revisions"]) + 1
+def _write_json(path, value):
+    with open(path + ".tmp", "w") as f:
+        json.dump(value, f)
+    os.replace(path + ".tmp", path)
+
+
+def _status_path(root, upload):
+    return os.path.join(_rev_dir(root, upload["publisher"], upload["name"], upload["revision"]), "status.json")
 
 
 # ---------------------------------------------------------------------------
@@ -113,11 +117,13 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
     def _root(self):
         return self.server.store_root
 
-    def _send_json(self, code, data):
+    def _send_json(self, code, data, headers=None):
         body = json.dumps(data).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -130,11 +136,6 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-
-    def _send_empty(self, code=200):
-        self.send_response(code)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
 
     def _query(self):
         parsed = urlparse(self.path)
@@ -166,6 +167,8 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
             self._handle_info(q)
         elif path == "/package/revision":
             self._handle_revision(q)
+        elif path == "/package/publish/status":
+            self._handle_publish_status(q)
         elif path == "/package/download":
             self._handle_download(q)
         elif path == "/package/proof":
@@ -377,19 +380,10 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
             return
 
         with self.server.lock:
-            meta = _load_meta(self._root(), publisher, name)
-            if meta is None:
-                meta = {
-                    "publisher":        publisher,
-                    "name":             name,
-                    "summary":          "",
-                    "description":      "",
-                    "type":             1,
-                    "maintainer":       "",
-                    "maintainer-email": "",
-                    "revisions":        [],
-                }
-            revision = _next_revision(meta)
+            rev_root = os.path.join(_pkg_dir(self._root(), publisher, name), "rev")
+            os.makedirs(rev_root, exist_ok=True)
+            revision = max((int(n) for n in os.listdir(rev_root) if n.isdecimal()), default=0) + 1
+            os.mkdir(_rev_dir(self._root(), publisher, name, revision))
 
             token = str(uuid.uuid4())
             upload_meta = {
@@ -403,13 +397,13 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
                 "tag":       tag,
                 "size":      size,
                 "revision":  revision,
-                "complete":  False,
-                "channel":   None,
             }
 
             os.makedirs(os.path.join(self._root(), "uploads"), exist_ok=True)
             with open(_upload_meta_path(self._root(), token), "w") as f:
                 json.dump(upload_meta, f)
+            _write_json(_status_path(self._root(), upload_meta),
+                        {"revision": revision, "state": "pending", "channel": None})
 
         self._send_json(200, {"upload-token": token, "revision": revision})
 
@@ -440,9 +434,18 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
             # Treat entire body as raw binary (simpler curl usage)
             file_data = self._read_body()
 
-        blob_path = _upload_blob_path(self._root(), token)
-        with open(blob_path, "wb") as f:
-            f.write(file_data)
+        with self.server.lock:
+            with open(meta_path) as f:
+                status_path = _status_path(self._root(), json.load(f))
+            with open(status_path) as f:
+                status = json.load(f)
+            if status["state"] != "pending":
+                self._send_error(409, "upload already submitted")
+                return
+            with open(_upload_blob_path(self._root(), token), "wb") as f:
+                f.write(file_data)
+            status["state"] = "uploaded"
+            _write_json(status_path, status)
 
         self._send_json(200, {"status": "uploaded"})
 
@@ -472,10 +475,8 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
                     header_section, file_body = part.split(b"\n\n", 1)
                 else:
                     continue
-                # Strip trailing boundary marker
-                file_body = file_body.rstrip(b"\r\n")
-                if file_body.endswith(b"--"):
-                    file_body = file_body[:-2].rstrip(b"\r\n")
+                # Remove the delimiter's CRLF, not trailing bytes belonging to the file.
+                file_body = file_body.removesuffix(b"\r\n")
                 # Return first non-empty file body
                 if b'filename' in header_section and file_body:
                     return file_body
@@ -492,78 +493,65 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
             return
 
         token   = q.get("key", [None])[0]
-        channel = q.get("channel", ["stable"])[0]
+        channel = q.get("channel", [None])[0]
 
-        if not token:
-            self._send_error(400, "key parameter required")
+        if not token or not channel:
+            self._send_error(400, "key and channel required")
             return
 
         meta_path = _upload_meta_path(self._root(), token)
-        blob_path = _upload_blob_path(self._root(), token)
 
         if not os.path.exists(meta_path):
-            self._send_error(401, "invalid upload token")
+            self._send_error(404, "invalid upload token")
             return
 
         with self.server.lock:
             with open(meta_path, "r") as f:
                 upload_meta = json.load(f)
 
-            publisher = upload_meta["publisher"]
-            name      = upload_meta["name"]
-            revision  = upload_meta["revision"]
+            status_path = _status_path(self._root(), upload_meta)
+            with open(status_path) as f:
+                status = json.load(f)
+            if status["state"] == "pending":
+                self._send_error(400, "upload the package first")
+                return
+            if status["channel"] is not None and status["channel"] != channel:
+                self._send_error(409, "revision was submitted to a different channel")
+                return
+            if status["state"] == "uploaded":
+                status.update(channel=channel, state="queued")
+                _write_json(status_path, status)
+                self.server.worker.submit(self.server.finalize, upload_meta, token, channel)
 
-            rev_dir = _rev_dir(self._root(), publisher, name, revision)
-            os.makedirs(rev_dir, exist_ok=True)
+        query = urlencode({k: upload_meta[k] for k in ("publisher", "name", "revision")})
+        active = status["state"] not in ("published", "failed")
+        headers = {"Location": "/package/publish/status?" + query, "Cache-Control": "no-store"}
+        if active:
+            headers["Retry-After"] = "1"
+        self._send_json(202 if active else 200, status, headers)
 
-            # Move uploaded blob to the revision directory
-            if os.path.exists(blob_path):
-                shutil.move(blob_path, os.path.join(rev_dir, "package.pack"))
-            else:
-                # No blob was uploaded — create a placeholder
-                open(os.path.join(rev_dir, "package.pack"), "wb").close()
-
-            # Write a placeholder proof blob.
-            # Format: "dummy-proof:<publisher>/<name>" — intentionally not a
-            # real cryptographic signature.  The verify state in served will
-            # fail against this placeholder, which is expected and documented.
-            with open(os.path.join(rev_dir, "proof.bin"), "wb") as f:
-                f.write(b"dummy-proof:" + publisher.encode() + b"/" + name.encode())
-
-            # Update package metadata
-            meta = _load_meta(self._root(), publisher, name)
-            if meta is None:
-                meta = {
-                    "publisher":        publisher,
-                    "name":             name,
-                    "summary":          "",
-                    "description":      "",
-                    "type":             1,
-                    "maintainer":       "",
-                    "maintainer-email": "",
-                    "revisions":        [],
-                }
-
-            meta["revisions"].append({
-                "channel":      channel,
-                "platform":     upload_meta["platform"],
-                "architecture": upload_meta["arch"],
-                "size":         os.path.getsize(os.path.join(rev_dir, "package.pack")),
-                "date":         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "version": {
-                    "revision": revision,
-                    "major":    upload_meta["major"],
-                    "minor":    upload_meta["minor"],
-                    "patch":    upload_meta["patch"],
-                    "tag":      upload_meta.get("tag", ""),
-                },
-            })
-            _save_meta(self._root(), publisher, name, meta)
-
-            # Remove upload metadata
-            os.remove(meta_path)
-
-        self._send_empty(200)
+    def _handle_publish_status(self, q):
+        if not self._check_auth():
+            self._send_error(401, "unauthorized")
+            return
+        job = {k: q.get(k, [""])[0] for k in ("publisher", "name", "revision")}
+        if not job["revision"].isdecimal() or any(
+                not s or s in (".", "..") or "/" in s or "\\" in s for s in job.values()):
+            self._send_error(400, "invalid revision lookup")
+            return
+        try:
+            with open(_status_path(self._root(), job)) as f:
+                status = json.load(f)
+        except FileNotFoundError:
+            self._send_error(404, "revision not found")
+            return
+        if status["state"] == "pending":
+            self._send_error(404, "revision has not been uploaded")
+            return
+        headers = {"Cache-Control": "no-store"}
+        if status["state"] in ("queued", "hashing", "publishing"):
+            headers["Retry-After"] = "1"
+        self._send_json(200, status, headers)
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +563,43 @@ class StoreServer(http.server.ThreadingHTTPServer):
         super().__init__(server_address, handler)
         self.store_root = store_root
         self.lock = threading.Lock()
+        self.worker = ThreadPoolExecutor(max_workers=1)
+
+    def server_close(self):
+        super().server_close()
+        self.worker.shutdown(wait=True)
+
+    def finalize(self, upload, token, channel):
+        root = self.store_root
+        publisher, name, revision = upload["publisher"], upload["name"], upload["revision"]
+        rev_dir = _rev_dir(root, publisher, name, revision)
+        status_path = _status_path(root, upload)
+        status = {"revision": revision, "channel": channel, "state": "hashing"}
+        try:
+            _write_json(status_path, status)
+            blob = _upload_blob_path(root, token)
+            if os.path.getsize(blob) != upload["size"]:
+                status.update(state="failed", error={"code": "package_size_mismatch",
+                              "message": "Stored size does not match the declared size."})
+            else:
+                status["state"] = "publishing"
+                _write_json(status_path, status)
+                shutil.move(blob, os.path.join(rev_dir, "package.pack"))
+                with open(os.path.join(rev_dir, "proof.bin"), "wb") as f:
+                    f.write(b"dummy-proof:" + publisher.encode() + b"/" + name.encode())
+                with self.lock:
+                    meta = _load_meta(root, publisher, name) or {"revisions": []}
+                    meta["revisions"].append({
+                        "channel": channel, "platform": upload["platform"], "architecture": upload["arch"],
+                        "size": upload["size"], "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "version": {k: upload[k] for k in ("revision", "major", "minor", "patch", "tag")},
+                    })
+                    _save_meta(root, publisher, name, meta)
+                status["state"] = "published"
+        except OSError as exc:
+            sys.stderr.write(f"[dummy-store] publish revision {revision} failed: {exc}\n")
+            status.update(state="failed", error={"code": "storage_error", "message": "Storage operation failed."})
+        _write_json(status_path, status)
 
 
 def main():

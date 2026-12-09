@@ -67,7 +67,6 @@ struct vlog_renderer {
     int                sinks_count;
 
     _Atomic(int)       resize;
-    _Atomic(int)       running;
     _Atomic(int)       shutdown;
 };
 
@@ -654,7 +653,6 @@ static int __renderer_main(void* context)
     struct timespec       ts;
     struct vlog_event*    event;
 
-    atomic_store(&renderer->running, 1);
     while (atomic_load(&renderer->shutdown) == 0) {
         do {
             timespec_get(&ts, TIME_UTC);
@@ -733,8 +731,6 @@ static int __renderer_main(void* context)
             }
         }
     }
-    atomic_store(&renderer->running, 0);
-
     // Close all sinks
     for (int i = 0; i < renderer->sinks_count; i++) {
         __sink_destroy(renderer->sinks[i], 0);
@@ -743,21 +739,16 @@ static int __renderer_main(void* context)
     renderer->sinks = NULL;
     renderer->sinks_count = 0;
 
-    // clean resources
-    vlog_pipe_close(&g_renderer.pipe);
-    mtx_destroy(&g_renderer.write_lock);
-    memset(&g_renderer, 0, sizeof(struct vlog_renderer));
     return 0;
 }
 
 int vlog_renderer_start(void)
 {
-    if (g_renderer.running) {
+    if (g_renderer.owner_process_id != 0) {
         return 0;
     }
 
     memset(&g_renderer, 0, sizeof(struct vlog_renderer));
-    g_renderer.owner_process_id = __current_process_id();
 
     if (mtx_init(&g_renderer.write_lock, mtx_plain) != thrd_success) {
         fprintf(stderr, "vlog: failed to initialize renderer write lock\n");
@@ -778,28 +769,31 @@ int vlog_renderer_start(void)
         fprintf(stderr, "vlog: failed to start renderer thread\n");
         return -1;
     }
+    g_renderer.owner_process_id = __current_process_id();
     return 0;
 }
 
-void vlog_renderer_stop(int sigContext)
+void vlog_renderer_stop(void)
 {
+    struct vlog_event event = { .type = VLOG_EVENT_SHUTDOWN };
+
     if (!vlog_renderer_is_owner()) {
         return;
     }
 
-    if (atomic_load(&g_renderer.running)) {
-        int                res;
-        struct vlog_event* event;
-
-        if (!sigContext) {
-            event = __vlog_event_new(VLOG_EVENT_SHUTDOWN);
-            if (event != NULL) {
-                vlog_renderer_push_event(event);
-            }
-            thrd_join(g_renderer.tid, &res);
-        }
+    if (__renderer_send_event(&g_renderer, &event) != 0) {
+        fprintf(stderr, "vlog: failed to enqueue renderer shutdown\n");
         atomic_store(&g_renderer.shutdown, 1);
     }
+    if (thrd_join(g_renderer.tid, NULL) != thrd_success) {
+        fprintf(stderr, "vlog: failed to join renderer thread\n");
+        return;
+    }
+
+    // The sender and renderer share the pipe and lock until the join completes.
+    vlog_pipe_close(&g_renderer.pipe);
+    mtx_destroy(&g_renderer.write_lock);
+    g_renderer.owner_process_id = 0;
 }
 
 int vlog_renderer_is_owner(void)
