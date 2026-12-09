@@ -236,12 +236,8 @@ static enum chef_status __chef_status_from_errno(void) {
     }
 }
 
-static int __is_windows_guest_target(const char* target_platform, const char* base)
+static int __is_windows_build_base(const char* base)
 {
-    if (target_platform != NULL && strncmp(target_platform, "windows", 7) == 0) {
-        return 1;
-    }
-
     if (base != NULL && strncmp(base, "windows", 7) == 0) {
         return 1;
     }
@@ -403,7 +399,7 @@ static char* __initialize_maybe_rootfs(
     int         status;
     VLOG_DEBUG("bake", "__initialize_maybe_rootfs(uuid=%s)\n", build_cache_uuid(cache));
 
-    base = recipe_platform_base(recipe, platform);
+    base = recipe_build_base(recipe, CHEF_PLATFORM_STR, platform);
     if (base == NULL) {
         VLOG_ERROR("cvd", "failed to determine base rootfs for platform %s\n", platform);
         return NULL;
@@ -497,10 +493,16 @@ enum chef_status bake_client_create_container(struct __bake_build_context* bctx)
     
     chef_create_parameters_init(&params);
 
-    base = recipe_platform_base(bctx->recipe, bctx->target_platform);
+    base = recipe_build_base(bctx->recipe, CHEF_PLATFORM_STR, bctx->target_platform);
+    if (base == NULL) {
+        VLOG_ERROR("cvd", "bake_client_create_container: no build base for host %s and target %s\n",
+            CHEF_PLATFORM_STR, bctx->target_platform);
+        chef_create_parameters_destroy(&params);
+        return CHEF_STATUS_FAILED_ROOTFS_SETUP;
+    }
     
     params.id = platform_strdup(build_cache_uuid(bctx->build_cache));
-    params.gtype = __is_windows_guest_target(bctx->target_platform, base) ? CHEF_GUEST_TYPE_WINDOWS : CHEF_GUEST_TYPE_LINUX;
+    params.gtype = __is_windows_build_base(base) ? CHEF_GUEST_TYPE_WINDOWS : CHEF_GUEST_TYPE_LINUX;
     bctx->guest_type = params.gtype;
     VLOG_DEBUG("bake", "bake_client_create_container: target_platform=%s base=%s guest=%s\n",
         bctx->target_platform,

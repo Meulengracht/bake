@@ -62,7 +62,7 @@ static const char* __get_package_path(
 int chef_toolchain_resolve(
     struct recipe*         recipe,
     const char*            reference,
-    const char*            toolchainPlatform,
+    const char*            targetPlatform,
     const char*            hostPlatform,
     const char*            hostArchitecture,
     const char*            toolchainsRoot,
@@ -71,7 +71,7 @@ int chef_toolchain_resolve(
     struct recipe_platform* platform;
 
     const char* packageReference = reference;
-    const char* targetName = toolchainPlatform;
+    const char* targetName = targetPlatform;
     const char* packagePath;
     char*       name = NULL;
     char*       channel = NULL;
@@ -79,7 +79,7 @@ int chef_toolchain_resolve(
     int         revision;
     int         status;
 
-    if (reference == NULL || toolchainPlatform == NULL ||
+    if (reference == NULL || targetPlatform == NULL ||
         hostPlatform == NULL || hostArchitecture == NULL ||
         toolchainsRoot == NULL || toolchainOut == NULL) {
         errno = EINVAL;
@@ -88,7 +88,12 @@ int chef_toolchain_resolve(
     
     memset(toolchainOut, 0, sizeof(struct chef_toolchain));
 
-    platform = recipe_find_platform(recipe, toolchainPlatform);
+    platform = recipe_find_build_platform(recipe, hostPlatform, targetPlatform);
+    if (platform == NULL && recipe != NULL && recipe->platforms.count > 0) {
+        VLOG_ERROR("toolchain", "chef_toolchain_resolve: no build setup for host %s and target %s\n",
+            hostPlatform, targetPlatform);
+        return -1;
+    }
     if (platform != NULL && platform->target != NULL) {
         targetName = platform->target;
     }

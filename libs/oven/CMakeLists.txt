@@ -68,6 +68,11 @@ endif()
 # This C test covers argument serialization and the backend helper contracts on
 # every platform with a working C compiler.
 if (BUILD_TESTING)
+    add_executable(oven_toolchain_test tests/test_toolchain.c toolchain.c)
+    target_include_directories(oven_toolchain_test PRIVATE include ../store/include)
+    target_link_libraries(oven_toolchain_test PRIVATE common platform)
+    add_test(NAME oven_toolchain COMMAND oven_toolchain_test)
+
     add_executable(oven_backend_arguments_test tests/test_backend_arguments.c)
     target_link_libraries(oven_backend_arguments_test PRIVATE oven)
     add_test(NAME oven_backend_arguments COMMAND oven_backend_arguments_test)

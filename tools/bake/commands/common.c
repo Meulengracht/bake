@@ -126,7 +126,7 @@ int bake_command_parse_target_option(int argc, char** argv, int* index, struct b
     return CLI_PARSE_RESULT_UNHANDLED;
 }
 
-int bake_command_load_recipe(struct bake_command_options* options)
+int bake_command_load_recipe(struct bake_command_options* options, const char* hostPlatform)
 {
     void*  buffer = NULL;
     size_t length = 0;
@@ -163,7 +163,7 @@ int bake_command_load_recipe(struct bake_command_options* options)
         goto cleanup;
     }
 
-    status = recipe_ensure_target(options->recipe, &options->platform, &options->architectures);
+    status = recipe_ensure_target(options->recipe, hostPlatform, &options->platform, &options->architectures);
     if (status) {
         goto cleanup;
     }

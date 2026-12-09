@@ -33,14 +33,14 @@ struct chef_toolchain {
 /**
  * @brief Resolve a recipe toolchain reference for the build host.
  *
- * The selected platform resolves the special "platform" reference. Its optional
- * target selector chooses matching target metadata, defaulting to the platform
- * name. The host platform and architecture retrieve the toolchain package.
+ * The host/target recipe entry resolves the special "platform" reference.
+ * Its target selects the compiler profile, defaulting to its host name.
+ * The package itself is retrieved for the host platform and architecture.
  */
 extern int chef_toolchain_resolve(
     struct recipe*         recipe,
     const char*            reference,
-    const char*            toolchainPlatform,
+    const char*            targetPlatform,
     const char*            hostPlatform,
     const char*            hostArchitecture,
     const char*            toolchainsRoot,

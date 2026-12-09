@@ -335,42 +335,44 @@ void cookd_server_status(struct cookd_status* status)
     status->queue_size = g_server->queue.queue.count;
 }
 
-static int __prep_toolchains(struct list* platforms)
+static int __prep_toolchains(struct recipe* recipe, const char* target)
 {
-    struct list_item* item;
+    struct recipe_platform* platform;
+    int                     status;
+    char*                   name;
+    char*                   channel;
+    char*                   version;
     VLOG_DEBUG("cookd", "__prep_toolchains()\n");
 
-    list_foreach(platforms, item) {
-        struct recipe_platform* platform = (struct recipe_platform*)item;
-        int                     status;
-        char*                   name;
-        char*                   channel;
-        char*                   version;
-        if (platform->toolchain == NULL) {
-            continue;
-        }
-        
-        status = recipe_parse_platform_toolchain(platform->toolchain, &name, &channel, &version);
-        if (status) {
-            VLOG_ERROR("cookd", "failed to parse toolchain %s for platform %s", platform->toolchain, platform->name);
-            return status;
-        }
-
-        status = store_ensure_package(&(struct store_package) {
-            .name = name,
-            .channel = channel,
-            .arch = CHEF_ARCHITECTURE_STR,
-            .platform = CHEF_PLATFORM_STR
-        }, NULL);
-        if (status) {
-            free(name);
-            free(channel);
-            free(version);
-            VLOG_ERROR("cookd", "failed to fetch ingredient %s\n", name);
-            return status;
-        }
+    platform = recipe_find_build_platform(recipe, CHEF_PLATFORM_STR, target);
+    if (platform == NULL) {
+        VLOG_ERROR("cookd", "__prep_toolchains: no build setup for host %s and target %s\n",
+            CHEF_PLATFORM_STR, target);
+        return -1;
     }
-    return 0;
+    if (platform->toolchain == NULL) {
+        return 0;
+    }
+
+    status = recipe_parse_platform_toolchain(platform->toolchain, &name, &channel, &version);
+    if (status) {
+        VLOG_ERROR("cookd", "__prep_toolchains: failed to parse toolchain %s\n", platform->toolchain);
+        return status;
+    }
+
+    status = store_ensure_package(&(struct store_package) {
+        .name = name,
+        .channel = channel,
+        .arch = CHEF_ARCHITECTURE_STR,
+        .platform = CHEF_PLATFORM_STR
+    }, NULL);
+    if (status) {
+        VLOG_ERROR("cookd", "__prep_toolchains: failed to fetch ingredient %s\n", name);
+    }
+    free(name);
+    free(channel);
+    free(version);
+    return status;
 }
 
 static int __prep_ingredient_list(struct list* list, const char* platform, const char* arch)
@@ -402,9 +404,7 @@ static int __ensure_ingredients(struct recipe* recipe, const char* platform, con
 
     if (recipe->platforms.count > 0) {
         VLOG_TRACE("cookd", "preparing %i platforms\n", recipe->platforms.count);
-        status = __prep_toolchains(
-            &recipe->platforms
-        );
+        status = __prep_toolchains(recipe, platform);
         if (status) {
             return status;
         }
@@ -656,6 +656,20 @@ static void __cookd_server_build(const char* id, struct cookd_build_options* opt
     if (status) {
         VLOG_ERROR("cookd", "failed to load the recipe for build id %s (%s)\n", id, options->recipe_path);
         goto cleanup;
+    }
+
+    {
+        struct list architectures = {0};
+        struct list_item_string architecture = {.value = options->architecture};
+        const char* target = options->platform;
+
+        list_add(&architectures, &architecture.list_header);
+        status = recipe_ensure_target(recipe, CHEF_PLATFORM_STR, &target, &architectures);
+        if (status) {
+            VLOG_ERROR("cookd", "__cookd_server_build: worker host %s cannot build target %s for %s\n",
+                CHEF_PLATFORM_STR, options->platform, options->architecture);
+            goto cleanup;
+        }
     }
 
     // we want the recipe cache in this case for regular builds

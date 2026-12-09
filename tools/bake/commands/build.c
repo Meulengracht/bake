@@ -55,42 +55,44 @@ static void __print_help(void)
     printf("      Shows this help message\n");
 }
 
-static int __ensure_toolchains(struct list* platforms)
+static int __ensure_toolchains(struct recipe* recipe, const char* target)
 {
-    struct list_item* item;
+    struct recipe_platform* platform;
+    int                     status;
+    char*                   name;
+    char*                   channel;
+    char*                   version;
     VLOG_DEBUG("bake", "__prep_toolchains()\n");
 
-    list_foreach(platforms, item) {
-        struct recipe_platform* platform = (struct recipe_platform*)item;
-        int                     status;
-        char*                   name;
-        char*                   channel;
-        char*                   version;
-        if (platform->toolchain == NULL) {
-            continue;
-        }
-        
-        status = recipe_parse_platform_toolchain(platform->toolchain, &name, &channel, &version);
-        if (status) {
-            VLOG_ERROR("bake", "failed to parse toolchain %s for platform %s", platform->toolchain, platform->name);
-            return status;
-        }
-
-        status = store_ensure_package(&(struct store_package) {
-            .name = name,
-            .channel = channel,
-            .arch = CHEF_ARCHITECTURE_STR,
-            .platform = CHEF_PLATFORM_STR
-        }, NULL);
-        if (status) {
-            VLOG_ERROR("bake", "failed to fetch ingredient %s\n", name);
-            free(name);
-            free(channel);
-            free(version);
-            return status;
-        }
+    platform = recipe_find_build_platform(recipe, CHEF_PLATFORM_STR, target);
+    if (platform == NULL) {
+        VLOG_ERROR("bake", "__ensure_toolchains: no build setup for host %s and target %s\n",
+            CHEF_PLATFORM_STR, target);
+        return -1;
     }
-    return 0;
+    if (platform->toolchain == NULL) {
+        return 0;
+    }
+
+    status = recipe_parse_platform_toolchain(platform->toolchain, &name, &channel, &version);
+    if (status) {
+        VLOG_ERROR("bake", "__ensure_toolchains: failed to parse toolchain %s\n", platform->toolchain);
+        return status;
+    }
+
+    status = store_ensure_package(&(struct store_package) {
+        .name = name,
+        .channel = channel,
+        .arch = CHEF_ARCHITECTURE_STR,
+        .platform = CHEF_PLATFORM_STR
+    }, NULL);
+    if (status) {
+        VLOG_ERROR("bake", "__ensure_toolchains: failed to fetch ingredient %s\n", name);
+    }
+    free(name);
+    free(channel);
+    free(version);
+    return status;
 }
 
 static int __ensure_ingredient_list(struct list* list, const char* platform, const char* arch)
@@ -122,7 +124,7 @@ static int __ensure_ingredients(struct recipe* recipe, const char* platform, con
 
     if (recipe->platforms.count > 0) {
         VLOG_TRACE("bake", "preparing %i platforms\n", recipe->platforms.count);
-        status = __ensure_toolchains(&recipe->platforms);
+        status = __ensure_toolchains(recipe, platform);
         if (status) {
             return status;
         }
@@ -257,7 +259,7 @@ int run_main(int argc, char** argv, char** envp, struct bake_command_options* op
         options->recipe_path = argv[i];
     }
 
-    status = bake_command_load_recipe(options);
+    status = bake_command_load_recipe(options, CHEF_PLATFORM_STR);
     if (status) {
         return status;
     }

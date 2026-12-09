@@ -2,18 +2,35 @@
 
 ## Platform toolchain targets
 
-`platforms[].name` identifies the Chef build/package platform. When a toolchain
-package exposes named target profiles, `platforms[].target` selects the profile
-to use; it does not change the Chef platform. If omitted, Chef selects the
-profile whose name matches `platforms[].name`. An explicit target that is not
-present in the selected toolchain package is an error.
+`platforms[].name` identifies the host on which the build tools run.
+`platforms[].target` identifies the output platform and selects the matching
+profile in the toolchain package. An omitted target defaults to the host name.
+`bake build --platform vali` selects a Vali target entry for the current host.
+Without `--platform`, Chef uses the first entry for that host.
+Remote submissions match targets without restricting the host to the submitting
+machine. The worker selects its own host entry when preparing the build.
 
 ```yaml
 platforms:
   - name: linux
     target: vali
     toolchain: vali/clang-cc=devel
+  - name: windows
+    target: vali
+    toolchain: vali/clang-cc=devel
 ```
+
+These entries both produce Vali packages. Chef fetches the toolchain package
+for the build host and its architecture, then selects the `vali` compiler
+profile. A missing host/target entry or an explicit profile absent from the
+toolchain package is an error.
+
+`platforms[].base` selects the build container image. If omitted, it defaults
+to the host's base, such as `ubuntu:26` on Linux or
+`windows:servercore-ltsc2022` on Windows. The host base is not copied into a
+cross-compiled package's runtime metadata. Native builds retain their base
+in the package metadata. Architecture constraints apply to the target
+architectures supported by that host entry.
 
 ## Combined build steps
 

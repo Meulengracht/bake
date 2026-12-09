@@ -367,50 +367,42 @@ static int __unpack_toolchain(struct chef_toolchain* toolchain)
 
 static int __setup_platform_toolchains(struct __bakelib_context* context)
 {
-    struct list_item* item;
+    struct recipe_platform* platform;
+    struct chef_toolchain   toolchain = { 0 };
+    int                     status;
 
     VLOG_DEBUG("bakectl", "__setup_platform_toolchains()\n");
-    list_foreach(&context->recipe->platforms, item) {
-        struct recipe_platform* platform = (struct recipe_platform*)item;
-        struct chef_toolchain   toolchain = { 0 };
-        int                     status;
+    if (context->recipe->platforms.count == 0) {
+        return 0;
+    }
+    platform = recipe_find_build_platform(context->recipe, CHEF_PLATFORM_STR, context->build_platform);
+    if (platform == NULL) {
+        VLOG_ERROR("bakectl", "__setup_platform_toolchains: no build setup for host %s and target %s\n",
+            CHEF_PLATFORM_STR, context->build_platform);
+        return -1;
+    }
+    if (platform->toolchain == NULL) {
+        return 0;
+    }
 
-        // Make sure the name of the platform matches the build platform
-        if (strcmp(platform->name, context->build_platform) != 0) {
-            continue;
-        }
+    status = chef_toolchain_resolve(
+        context->recipe,
+        platform->toolchain,
+        context->build_platform,
+        CHEF_PLATFORM_STR, CHEF_ARCHITECTURE_STR,
+        context->build_toolchains_directory,
+        &toolchain
+    );
+    if (status) {
+        VLOG_ERROR("bakectl", "__setup_platform_toolchains: failed to resolve %s\n", platform->toolchain);
+        return status;
+    }
 
-        // Skip platforms that do not have a toolchain specified.
-        if (platform->toolchain == NULL) {
-            continue;
-        }
-
-        // Resolve the toolchain package now that we've found one that 
-        // matches the build platform.
-        status = chef_toolchain_resolve(
-            context->recipe,
-            platform->toolchain,
-            platform->name,
-            CHEF_PLATFORM_STR, CHEF_ARCHITECTURE_STR,
-            context->build_toolchains_directory,
-            &toolchain
-        );
-        if (status) {
-            VLOG_ERROR("bakectl", "__setup_platform_toolchains: failed to resolve %s\n", platform->toolchain);
-            return status;
-        }
-
-        // Unpack the toolchain package.
-        status = __unpack_toolchain(&toolchain);
-        chef_toolchain_destroy(&toolchain);
-        if (status) {
-            VLOG_ERROR("bakectl", "__setup_platform_toolchains: failed to unpack %s\n", platform->toolchain);
-            return status;
-        }
-
-        // Only one toolchain per platform is expected, 
-        // so we can break after setting up the first one.
-        break;
+    status = __unpack_toolchain(&toolchain);
+    chef_toolchain_destroy(&toolchain);
+    if (status) {
+        VLOG_ERROR("bakectl", "__setup_platform_toolchains: failed to unpack %s\n", platform->toolchain);
+        return status;
     }
     return 0;
 }

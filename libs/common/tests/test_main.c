@@ -23,6 +23,8 @@
 extern int test_recipe_minimal(void);
 extern int test_recipe_project_fields(void);
 extern int test_recipe_platforms(void);
+extern int test_recipe_host_targets(void);
+extern int test_recipe_native_targets(void);
 extern int test_recipe_ingredients(void);
 extern int test_recipe_parts_and_steps(void);
 extern int test_recipe_packs(void);
@@ -62,6 +64,8 @@ static const test_case_t tests[] = {
     {"Recipe: minimal",              test_recipe_minimal},
     {"Recipe: project fields",       test_recipe_project_fields},
     {"Recipe: platforms",            test_recipe_platforms},
+    {"Recipe: host targets",         test_recipe_host_targets},
+    {"Recipe: native targets",       test_recipe_native_targets},
     {"Recipe: ingredients",          test_recipe_ingredients},
     {"Recipe: parts and steps",      test_recipe_parts_and_steps},
     {"Recipe: packs",                test_recipe_packs},

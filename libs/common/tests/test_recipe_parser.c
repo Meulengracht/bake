@@ -19,6 +19,7 @@
 #include <chef/recipe.h>
 #include <chef/platform.h>
 #include <chef/list.h>
+#include <chef/package_image.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,131 @@ int test_recipe_platforms(void)
     struct list_item_string* arch1 = (struct list_item_string*)arch0->list_header.next;
     TEST_ASSERT(strcmp(arch1->value, "aarch64") == 0, "second arch should be aarch64");
 
+    recipe_destroy(recipe);
+    return 0;
+}
+
+int test_recipe_host_targets(void)
+{
+    struct recipe* recipe = NULL;
+    const char* yaml =
+        "name: cross\nversion: 1.0.0\nauthor: Test\nemail: test@test.com\n"
+        "platforms:\n"
+        "- name: windows\n"
+        "  target: vali\n"
+        "  base: windows:servercore-ltsc2022\n"
+        "  toolchain: test/windows-cc\n"
+        "  architectures: [arm64]\n"
+        "- name: linux\n"
+        "  target: vali\n"
+        "  base: ubuntu:24\n"
+        "  toolchain: test/linux-cc\n"
+        "  architectures: [amd64]\n"
+        "packs:\n"
+        "- name: cross\n  summary: Cross build\n  type: ingredient\n";
+    const char* hosts[] = {"linux", "windows"};
+    const char* architectures[] = {"amd64", "arm64"};
+    const char* toolchains[] = {"test/linux-cc", "test/windows-cc"};
+    const char* bases[] = {"ubuntu:24", "windows:servercore-ltsc2022"};
+
+    TEST_ASSERT(__parse_recipe(yaml, &recipe) == 0, "cross recipe should parse");
+    for (size_t i = 0; i < 2; i++) {
+        for (int explicitTarget = 0; explicitTarget < 2; explicitTarget++) {
+            const char* target = explicitTarget ? "vali" : NULL;
+            struct list archs = {0};
+            struct list_item_string arch = {.value = architectures[i]};
+            struct recipe_platform* platform;
+            struct chef_package_manifest* manifest = NULL;
+
+            list_add(&archs, &arch.list_header);
+            TEST_ASSERT(recipe_ensure_target(recipe, hosts[i], &target, &archs) == 0,
+                "each host should accept its default and explicit Vali target");
+            TEST_ASSERT(strcmp(target, "vali") == 0, "output platform must be Vali");
+            platform = recipe_find_build_platform(recipe, hosts[i], target);
+            TEST_ASSERT(platform != NULL, "selected host entry should exist");
+            TEST_ASSERT(strcmp(platform->toolchain, toolchains[i]) == 0,
+                "toolchain must come from the selected host");
+            TEST_ASSERT(strcmp(recipe_build_base(recipe, hosts[i], target), bases[i]) == 0,
+                "container base must come from the selected host");
+            TEST_ASSERT(chef_package_manifest_from_recipe(recipe, target, architectures[i],
+                (struct recipe_pack*)recipe->packs.head, &manifest) == 0,
+                "cross package manifest should build");
+            TEST_ASSERT(strcmp(manifest->platform, "vali") == 0, "package platform must be Vali");
+            TEST_ASSERT(strcmp(manifest->base, "vali") == 0, "host base must not leak into package metadata");
+            TEST_ASSERT(strcmp(manifest->architecture, architectures[i]) == 0,
+                "package architecture must preserve the requested target");
+            chef_package_manifest_free(manifest);
+        }
+    }
+
+    struct list archs = {0};
+    struct list_item_string arch = {.value = "arm64"};
+    const char* target = "vali";
+    list_add(&archs, &arch.list_header);
+    TEST_ASSERT(recipe_ensure_target(recipe, "linux", &target, &archs) != 0,
+        "Linux must not use the Windows architecture list");
+    target = "linux";
+    TEST_ASSERT(recipe_ensure_target(recipe, "linux", &target, &archs) != 0,
+        "a host name must not select an unrelated compiler target");
+    target = "vali";
+    TEST_ASSERT(recipe_ensure_target(recipe, "macos", &target, &archs) != 0,
+        "a missing host must not use another host's setup");
+    TEST_ASSERT(recipe_build_base(recipe, "macos", "vali") == NULL,
+        "a missing host must not get a fallback build container");
+    TEST_ASSERT(recipe_ensure_target(recipe, NULL, &target, &archs) == 0,
+        "remote submissions must allow a target supported by a worker host");
+    struct list_item_string secondArch = {.value = "amd64"};
+    list_add(&archs, &secondArch.list_header);
+    TEST_ASSERT(recipe_ensure_target(recipe, NULL, &target, &archs) == 0,
+        "remote architectures may be supported by different worker hosts");
+    secondArch.value = "unsupported";
+    TEST_ASSERT(recipe_ensure_target(recipe, NULL, &target, &archs) != 0,
+        "remote requests must reject architectures unsupported by every host");
+    recipe_destroy(recipe);
+    return 0;
+}
+
+int test_recipe_native_targets(void)
+{
+    struct recipe* recipe = NULL;
+    const char* yaml =
+        "name: native\nversion: 1.0.0\nauthor: Test\nemail: test@test.com\n"
+        "platforms:\n- name: linux\n- name: windows\n"
+        "packs:\n- name: native\n  summary: Native build\n  type: ingredient\n";
+    const char* hosts[] = {"linux", "windows"};
+    const char* bases[] = {"ubuntu:26", "windows:servercore-ltsc2022"};
+
+    TEST_ASSERT(__parse_recipe(yaml, &recipe) == 0, "native recipe should parse");
+    for (size_t i = 0; i < 2; i++) {
+        const char* target = NULL;
+        struct list archs = {0};
+
+        TEST_ASSERT(recipe_ensure_target(recipe, hosts[i], &target, &archs) == 0,
+            "an omitted target must select the current host");
+        TEST_ASSERT(strcmp(target, hosts[i]) == 0, "native output must match the host");
+        TEST_ASSERT(archs.count == 1, "an omitted architecture should get the host default");
+        TEST_ASSERT(strcmp(recipe_build_base(recipe, hosts[i], target), bases[i]) == 0,
+            "omitted build bases must use host defaults");
+        TEST_ASSERT(strcmp(recipe_platform_base(recipe, target), bases[i]) == 0,
+            "native runtime bases must retain their defaults");
+        list_destroy(&archs, free);
+    }
+    recipe_destroy(recipe);
+
+    TEST_ASSERT(__parse_recipe(
+        "name: plain\nversion: 1.0.0\nauthor: Test\nemail: test@test.com\n", &recipe) == 0,
+        "recipe without platforms should parse");
+    struct list archs = {0};
+    const char* target = NULL;
+    TEST_ASSERT(recipe_ensure_target(recipe, "windows", &target, &archs) == 0,
+        "recipes without platform entries should still default to the host");
+    TEST_ASSERT(strcmp(target, "windows") == 0, "empty platform list should preserve host default");
+    target = "vali";
+    TEST_ASSERT(recipe_ensure_target(recipe, "windows", &target, &archs) == 0,
+        "an unconstrained recipe should allow an explicit target");
+    TEST_ASSERT(strcmp(recipe_build_base(recipe, "windows", target), bases[1]) == 0,
+        "an unconstrained cross build should use the host base");
+    list_destroy(&archs, free);
     recipe_destroy(recipe);
     return 0;
 }

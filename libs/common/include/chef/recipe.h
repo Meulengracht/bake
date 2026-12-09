@@ -105,9 +105,9 @@ struct recipe_project {
 
 struct recipe_platform {
     struct list_item list_header;
-    const char*      name;
-    const char*      base;
-    const char*      target;
+    const char*      name;   // Host platform on which the toolchain runs.
+    const char*      base;   // Build container image.
+    const char*      target; // Output platform and toolchain profile, defaults to name.
     const char*      toolchain;
     struct list      archs;  // list<list_item_string>
 };
@@ -254,8 +254,12 @@ extern void recipe_destroy(struct recipe* recipe);
 extern int         recipe_parse_platform_toolchain(const char* toolchain, char** ingredient, char** channel, char** version);
 extern struct recipe_platform* recipe_find_platform(struct recipe* recipe, const char* platform);
 extern const char* recipe_find_platform_toolchain(struct recipe* recipe, const char* platform);
-extern int         recipe_ensure_target(struct recipe* recipe, const char** expectedPlatform, struct list* expectedArchs);
+// A NULL target selects the first entry. A NULL host allows any remote build host.
+extern struct recipe_platform* recipe_find_build_platform(struct recipe* recipe, const char* hostPlatform, const char* targetPlatform);
+extern int         recipe_ensure_target(struct recipe* recipe, const char* hostPlatform, const char** expectedPlatform, struct list* expectedArchs);
 extern int         recipe_parse_part_step(const char* str, char** part, char** step);
+extern const char* recipe_build_base(struct recipe* recipe, const char* hostPlatform, const char* targetPlatform);
+// Package runtime base. Cross-compilation must not copy the host's build base.
 extern const char* recipe_platform_base(struct recipe* recipe, const char* platform);
 
 #endif //!__CHEF_RECIPE_H__

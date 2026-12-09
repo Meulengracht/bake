@@ -255,7 +255,7 @@ int remote_build_main(int argc, char** argv, char** envp, struct bake_command_op
         options->recipe_path = argv[i];
     }
 
-    status = bake_command_load_recipe(options);
+    status = bake_command_load_recipe(options, NULL);
     if (status) {
         return status;
     }

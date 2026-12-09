@@ -135,7 +135,7 @@ int clean_main(int argc, char** argv, char** envp, struct bake_command_options* 
         return bake_purge_kitchens();
     }
 
-    status = bake_command_load_recipe(options);
+    status = bake_command_load_recipe(options, CHEF_PLATFORM_STR);
     if (status) {
         return status;
     }

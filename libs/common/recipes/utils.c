@@ -81,6 +81,31 @@ const char* recipe_find_platform_toolchain(struct recipe* recipe, const char* pl
     return entry != NULL ? entry->toolchain : NULL;
 }
 
+struct recipe_platform* recipe_find_build_platform(
+    struct recipe* recipe,
+    const char*    hostPlatform,
+    const char*    targetPlatform)
+{
+    struct list_item* item;
+
+    if (recipe == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+
+    list_foreach(&recipe->platforms, item) {
+        struct recipe_platform* entry = (struct recipe_platform*)item;
+        const char* target = entry->target != NULL ? entry->target : entry->name;
+
+        if ((hostPlatform == NULL || strcmp(entry->name, hostPlatform) == 0) &&
+            (targetPlatform == NULL || strcmp(target, targetPlatform) == 0)) {
+            return entry;
+        }
+    }
+    errno = ENOENT;
+    return NULL;
+}
+
 static int __add_string_to_list(const char* str, struct list* out)
 {
     struct list_item_string* item = malloc(sizeof(struct list_item_string));
@@ -92,61 +117,74 @@ static int __add_string_to_list(const char* str, struct list* out)
     return 0;
 }
 
-static int __determine_recipe_target(struct recipe* recipe, const char** platformOverride, struct list* archOverrides)
+static int __platform_supports_architecture(struct recipe_platform* platform, const char* architecture)
 {
-    struct recipe_platform* platform = NULL;
+    struct list_item* item;
+
+    if (platform->archs.count == 0) {
+        return 1;
+    }
+    list_foreach(&platform->archs, item) {
+        if (strcmp(((struct list_item_string*)item)->value, architecture) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int __determine_recipe_target(
+    struct recipe* recipe,
+    const char*    hostPlatform,
+    const char**   platformOverride,
+    struct list*   archOverrides)
+{
+    struct recipe_platform* platform;
     struct list_item*       i;
 
-    if (*platformOverride != NULL) {
-        // If there is a platform override, make sure it appears in the list
-        list_foreach(&recipe->platforms, i) {
-            if (strcmp(((struct recipe_platform*)i)->name, *platformOverride) == 0) {
-                platform = (struct recipe_platform*)i;
-                break;
-            }
-        }
-
-        if (platform == NULL) {
-            VLOG_ERROR("recipe", "%s is not a supported platform for build\n", *platformOverride);
-            return -1;
-        }
-    } else {
-        platform = (struct recipe_platform*)recipe->platforms.head;
-        if (platform == NULL) {
-            VLOG_ERROR("recipe", "no supported platform for build\n");
-            return -1;
-        }
-        *platformOverride = platform->name;
+    platform = recipe_find_build_platform(recipe, hostPlatform, *platformOverride);
+    if (platform == NULL) {
+        VLOG_ERROR("recipe", "__determine_recipe_target: no build setup for host %s and target %s\n",
+            hostPlatform != NULL ? hostPlatform : "(remote)",
+            *platformOverride != NULL ? *platformOverride : "(default)");
+        return -1;
     }
+    *platformOverride = platform->target != NULL ? platform->target : platform->name;
 
-    // if no arch constraints are set, then we can safely skip the next check.
-    if (platform->archs.count == 0) {
-        return 0;
-    }
-
-    // if there are archs specified, then check against the override
-    // verify each arch override, in a nice O(n^m) fashion.
     list_foreach(archOverrides, i) {
         const char*       arch = ((struct list_item_string*)i)->value;
-        struct list_item* j;
-        int               resolved = 0;
-        list_foreach(&platform->archs, j) {
-            if (strcmp(((struct list_item_string*)j)->value, arch) == 0) {
-                resolved = 1;
-                break;
+        int               resolved = __platform_supports_architecture(platform, arch);
+
+        // Remote architecture requests may be handled by different worker hosts.
+        if (!resolved && hostPlatform == NULL) {
+            struct list_item* j;
+            list_foreach(&recipe->platforms, j) {
+                struct recipe_platform* candidate = (struct recipe_platform*)j;
+                const char* target = candidate->target != NULL ? candidate->target : candidate->name;
+                if (strcmp(target, *platformOverride) == 0 &&
+                    __platform_supports_architecture(candidate, arch)) {
+                    resolved = 1;
+                    break;
+                }
             }
         }
 
         if (!resolved) {
-            VLOG_ERROR("recipe", "architecture target %s was not supported for target platform\n", arch);
+            errno = EINVAL;
+            VLOG_ERROR("recipe", "__determine_recipe_target: architecture %s is not supported for target %s\n",
+                arch, *platformOverride);
             return -1;
         }
     }
     return 0;
 }
 
-int recipe_ensure_target(struct recipe* recipe, const char** expectedPlatform, struct list* expectedArchs)
+int recipe_ensure_target(struct recipe* recipe, const char* hostPlatform, const char** expectedPlatform, struct list* expectedArchs)
 {
+    if (recipe == NULL || expectedPlatform == NULL || expectedArchs == NULL) {
+        errno = EINVAL;
+        VLOG_ERROR("recipe", "recipe_ensure_target: invalid target selection arguments\n");
+        return -1;
+    }
     // if no archs are provided, we can immediately default to the
     // host arch, since we cannot guess a cross-compile target
     if (expectedArchs->count == 0) {
@@ -157,20 +195,17 @@ int recipe_ensure_target(struct recipe* recipe, const char** expectedPlatform, s
         }
     }
 
-    // if no platform is set, we take the first, so do not immediately
-    // override that here, even if not provided immediately.
-
     // next, let's check if there are any constraints provided by
     // recipe in terms of platform/arch setup
     if (recipe->platforms.count > 0) {
-        return __determine_recipe_target(recipe, expectedPlatform, expectedArchs);
+        return __determine_recipe_target(recipe, hostPlatform, expectedPlatform, expectedArchs);
     }
 
     // if no platform is still not set, then we can default to host. this will
     // happen if no cross-compilation setup is set in the recipe.
     if (*expectedPlatform == NULL) {
         // no platform override, we default to host
-        *expectedPlatform = CHEF_PLATFORM_STR;
+        *expectedPlatform = hostPlatform != NULL ? hostPlatform : CHEF_PLATFORM_STR;
     }
     return 0;
 }
@@ -215,6 +250,24 @@ static const char* __default_platform_base(const char* platform)
     return platform;
 }
 
+const char* recipe_build_base(struct recipe* recipe, const char* hostPlatform, const char* targetPlatform)
+{
+    struct recipe_platform* platform;
+
+    if (recipe == NULL || hostPlatform == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (recipe->platforms.count == 0) {
+        return __default_platform_base(hostPlatform);
+    }
+    platform = recipe_find_build_platform(recipe, hostPlatform, targetPlatform);
+    if (platform == NULL) {
+        return NULL;
+    }
+    return platform->base != NULL ? platform->base : __default_platform_base(platform->name);
+}
+
 static const char* __platform_base_for(struct recipe* recipe, const char* platform)
 {
     struct list_item* i;
@@ -225,8 +278,9 @@ static const char* __platform_base_for(struct recipe* recipe, const char* platfo
     // iterate and find the one matching the requested platform
     list_foreach(&recipe->platforms, i) {
         struct recipe_platform* recipe_platform = (struct recipe_platform*)i;
-        if (strcmp(recipe_platform->name, platform) == 0) {
-            return recipe_platform->base;
+        if (strcmp(recipe_platform->name, platform) == 0 &&
+            (recipe_platform->target == NULL || strcmp(recipe_platform->target, platform) == 0)) {
+            return recipe_platform->base != NULL ? recipe_platform->base : __default_platform_base(platform);
         }
     }
     return __default_platform_base(platform);
