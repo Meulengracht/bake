@@ -242,6 +242,17 @@ runs:
         sudo systemctl daemon-reload
         sudo systemctl start chef-cvd.service
 
+        # wait for 'cvd server ready' up to 60 seconds
+        timeout=60
+        until sudo journalctl -u chef-cvd.service -f | grep -q 'cvd server ready'; do
+            sleep 1
+            timeout=$((timeout - 1))
+            if [ $timeout -le 0 ]; then
+                echo "Timeout waiting for cvd server ready"
+                exit 1
+            fi
+        done
+
     - name: Start the containerv service
       if: runner.os == 'Windows'
       shell: pwsh
