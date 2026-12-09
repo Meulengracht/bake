@@ -59,6 +59,7 @@ static int __ensure_toolchains(struct recipe* recipe, const char* target)
 {
     struct recipe_platform* platform;
     int                     status;
+    int                     revision;
     char*                   name;
     char*                   channel;
     char*                   version;
@@ -80,14 +81,17 @@ static int __ensure_toolchains(struct recipe* recipe, const char* target)
         return status;
     }
 
-    status = store_ensure_package(&(struct store_package) {
+    revision = store_ensure_package(&(struct store_package) {
         .name = name,
         .channel = channel,
         .arch = CHEF_ARCHITECTURE_STR,
         .platform = CHEF_PLATFORM_STR
     }, NULL);
-    if (status) {
+    if (revision == 0) {
         VLOG_ERROR("bake", "__ensure_toolchains: failed to fetch ingredient %s\n", name);
+        status = -1;
+    } else {
+        status = 0;
     }
     free(name);
     free(channel);
@@ -98,21 +102,21 @@ static int __ensure_toolchains(struct recipe* recipe, const char* target)
 static int __ensure_ingredient_list(struct list* list, const char* platform, const char* arch)
 {
     struct list_item* item;
-    int               status;
+    int               revision;
     VLOG_DEBUG("bake", "__prep_ingredient_list(platform=%s, arch=%s)\n", platform, arch);
 
     list_foreach(list, item) {
         struct recipe_ingredient* ingredient = (struct recipe_ingredient*)item;
 
-        status = store_ensure_package(&(struct store_package) {
+        revision = store_ensure_package(&(struct store_package) {
             .name = ingredient->name,
             .channel = ingredient->channel,
             .arch = arch,
             .platform = platform
         }, NULL);
-        if (status) {
-            VLOG_ERROR("bake", "failed to fetch ingredient %s\n", ingredient->name);
-            return status;
+        if (revision == 0) {
+            VLOG_ERROR("bake", "__ensure_ingredient_list: failed to fetch ingredient %s\n", ingredient->name);
+            return -1;
         }
     }
     return 0;
@@ -350,7 +354,9 @@ int run_main(int argc, char** argv, char** envp, struct bake_command_options* op
     });
     if (g_context == NULL) {
         VLOG_ERROR("bake", "failed to initialize build context: %s\n", strerror(errno));
-        return -1;
+        status = -1;
+        vlog_step_close(&step_prepare, VLOG_CONTENT_STATUS_FAILED, NULL);
+        goto cleanup;
     }
 
     status = __ensure_ingredients(options->recipe, options->platform, arch);

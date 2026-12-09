@@ -20,6 +20,7 @@
 #include <chef/dirs.h>
 #include <chef/list.h>
 #include <chef/platform.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <vlog.h>
 
@@ -46,7 +47,7 @@ static int __construct_paths(struct __bake_build_context* bctx) {
         bctx->target_architecture,
         NULL
     );
-    return 0;
+    return bctx->install_path == NULL ? -1 : 0;
 }
 
 #else
@@ -123,6 +124,7 @@ static char** __initialize_env(struct __bake_build_options* options)
 struct __bake_build_context* build_context_create(struct __bake_build_options* options)
 {
     struct __bake_build_context* bctx;
+    int                         error;
 
     bctx = calloc(1, sizeof(struct __bake_build_context));
     if (bctx == NULL) {
@@ -146,14 +148,28 @@ struct __bake_build_context* build_context_create(struct __bake_build_options* o
 
     // Before paths, but after all the other setup, setup base environment
     bctx->base_environment = (const char* const*)__initialize_env(options);
+    if (bctx->base_environment == NULL) {
+        error = errno;
+        VLOG_ERROR("bake", "build_context_create: failed to allocate the build environment\n");
+        goto failure;
+    }
 
     if (__construct_paths(bctx)) {
+        error = errno;
         VLOG_ERROR("bake", "build_context_create: failed to allocate memory for paths\n");
+        goto failure;
     }
 
     // initialize cvd client
     if (options->cvd_address != NULL && bake_client_initialize(bctx)) {
+        error = errno;
         VLOG_ERROR("bake", "build_context_create: failed to initialize client\n");
+        goto failure;
     }
     return bctx;
+
+failure:
+    build_context_destroy(bctx);
+    errno = error;
+    return NULL;
 }

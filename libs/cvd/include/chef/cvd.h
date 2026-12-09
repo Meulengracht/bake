@@ -65,6 +65,7 @@ struct __bake_build_context {
     enum chef_guest_type       guest_type;
 };
 
+// Returns NULL on setup or connection failure, with errno preserved after cleanup.
 extern struct __bake_build_context* build_context_create(struct __bake_build_options* options);
 
 extern void build_context_destroy(struct __bake_build_context* bctx);

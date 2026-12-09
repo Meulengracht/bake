@@ -339,6 +339,7 @@ static int __prep_toolchains(struct recipe* recipe, const char* target)
 {
     struct recipe_platform* platform;
     int                     status;
+    int                     revision;
     char*                   name;
     char*                   channel;
     char*                   version;
@@ -360,14 +361,17 @@ static int __prep_toolchains(struct recipe* recipe, const char* target)
         return status;
     }
 
-    status = store_ensure_package(&(struct store_package) {
+    revision = store_ensure_package(&(struct store_package) {
         .name = name,
         .channel = channel,
         .arch = CHEF_ARCHITECTURE_STR,
         .platform = CHEF_PLATFORM_STR
     }, NULL);
-    if (status) {
+    if (revision == 0) {
         VLOG_ERROR("cookd", "__prep_toolchains: failed to fetch ingredient %s\n", name);
+        status = -1;
+    } else {
+        status = 0;
     }
     free(name);
     free(channel);
@@ -378,21 +382,21 @@ static int __prep_toolchains(struct recipe* recipe, const char* target)
 static int __prep_ingredient_list(struct list* list, const char* platform, const char* arch)
 {
     struct list_item* item;
-    int               status;
+    int               revision;
     VLOG_DEBUG("cookd", "__prep_ingredient_list(platform=%s, arch=%s)\n", platform, arch);
 
     list_foreach(list, item) {
         struct recipe_ingredient* ingredient = (struct recipe_ingredient*)item;
 
-        status = store_ensure_package(&(struct store_package) {
+        revision = store_ensure_package(&(struct store_package) {
             .name = ingredient->name,
             .channel = ingredient->channel,
             .arch = arch,
             .platform = platform
         }, NULL);
-        if (status) {
-            VLOG_ERROR("cookd", "failed to fetch ingredient %s\n", ingredient->name);
-            return status;
+        if (revision == 0) {
+            VLOG_ERROR("cookd", "__prep_ingredient_list: failed to fetch ingredient %s\n", ingredient->name);
+            return -1;
         }
     }
     return 0;
@@ -694,8 +698,9 @@ static void __cookd_server_build(const char* id, struct cookd_build_options* opt
             .port = cvdAddress.port
         }
     });
-    if (status) {
+    if (context == NULL) {
         VLOG_ERROR("cookd", "failed to initialize kitchen area for build id %s\n", id);
+        status = -1;
         goto cleanup;
     }
     cleanupKitchen = 1;

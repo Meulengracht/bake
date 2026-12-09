@@ -27,6 +27,10 @@ void build_context_destroy(struct __bake_build_context* bctx)
 {
     int status;
 
+    if (bctx == NULL) {
+        return;
+    }
+
     // destroy container
     status = bake_client_destroy_container(bctx);
     if (status) {

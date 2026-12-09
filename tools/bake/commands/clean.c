@@ -160,7 +160,7 @@ int clean_main(int argc, char** argv, char** envp, struct bake_command_options* 
         .target_architecture = arch,
         .cvd_address = NULL
     });
-    if (status) {
+    if (context == NULL) {
         VLOG_ERROR("bake", "failed to initialize kitchen: %s\n", strerror(errno));
         return -1;
     }

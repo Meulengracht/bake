@@ -218,9 +218,11 @@ int bake_client_initialize(struct __bake_build_context* bctx)
 
     code = gracht_client_connect(bctx->cvd_client);
     if (code) {
+        int error = errno;
         VLOG_ERROR("bake", "kitchen_client_initialize: failed to connect client %i, %i\n", errno, code);
         gracht_client_shutdown(bctx->cvd_client);
         bctx->cvd_client = NULL;
+        errno = error;
         return code;
     }
 
