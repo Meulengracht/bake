@@ -22,6 +22,8 @@
 #include <chef/recipe.h>
 #include <errno.h>
 #include <jansson.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -476,21 +478,23 @@ static int __add_package_change(
 {
     int index = *changeCount;
 
-    if (*changes == NULL) {
-        *changes = calloc(8, sizeof(struct recipe_cache_package_change));
-        if (*changes == NULL) {
-            return -1;
-        }
-        *capacity = 8;
-    }
-
     if (index == *capacity) {
-        *changes = realloc(*changes, (*capacity) * 2);
-        if (*changes == NULL) {
+        struct recipe_cache_package_change* grown;
+        int                                 newCapacity;
+
+        if (*capacity > INT_MAX / 2 || (size_t)*capacity > SIZE_MAX / sizeof(*grown) / 2) {
+            errno = EOVERFLOW;
+            VLOG_ERROR("cache", "package change list is too large\n");
             return -1;
         }
-        *capacity *= 2;
-        memset(&(*changes)[index], 0, sizeof(struct recipe_cache_package_change) * ((*capacity) - index));
+        newCapacity = *capacity ? *capacity * 2 : 8;
+        grown = realloc(*changes, (size_t)newCapacity * sizeof(*grown));
+        if (grown == NULL) {
+            VLOG_ERROR("cache", "failed to allocate package change list\n");
+            return -1;
+        }
+        *changes = grown;
+        *capacity = newCapacity;
     }
 
     (*changes)[index].name = name;
@@ -525,8 +529,8 @@ int recipe_cache_calculate_package_changes(struct recipe_cache* cache, struct re
         }
 
         if (!exists) {
-            if(__add_package_change(changes, changeCount, &capacity, toCheck->value, RECIPE_CACHE_CHANGE_ADDED)) {
-                return -1;
+            if (__add_package_change(changes, changeCount, &capacity, toCheck->value, RECIPE_CACHE_CHANGE_ADDED)) {
+                goto error;
             }
         }
     }
@@ -546,11 +550,17 @@ int recipe_cache_calculate_package_changes(struct recipe_cache* cache, struct re
         }
         if (!exists) {
             if (__add_package_change(changes, changeCount, &capacity, toCheck->name, RECIPE_CACHE_CHANGE_REMOVED)) {
-                return -1;
+                goto error;
             }
         }
     }
     return 0;
+
+error:
+    free(*changes);
+    *changes = NULL;
+    *changeCount = 0;
+    return -1;
 }
 
 int recipe_cache_commit_package_changes(struct recipe_cache* cache, struct recipe_cache_package_change* changes, int count)
