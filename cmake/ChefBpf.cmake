@@ -159,7 +159,7 @@ endfunction()
 function(chef_bpf_add_object_commands)
     set(_options)
     set(_one_value_args CLANG TARGET_ARCH OUTPUT_DIR VMLINUX_HEADER OUT_OBJECTS)
-    set(_multi_value_args SOURCES INCLUDE_DIRS EXTRA_FLAGS)
+    set(_multi_value_args SOURCES INCLUDE_DIRS EXTRA_FLAGS DEPENDS)
     cmake_parse_arguments(CHEF_BPF_OBJ "${_options}" "${_one_value_args}" "${_multi_value_args}" ${ARGN})
 
     if(NOT CHEF_BPF_OBJ_CLANG OR NOT CHEF_BPF_OBJ_TARGET_ARCH OR NOT CHEF_BPF_OBJ_OUTPUT_DIR OR NOT CHEF_BPF_OBJ_VMLINUX_HEADER OR NOT CHEF_BPF_OBJ_OUT_OBJECTS)
@@ -184,7 +184,7 @@ function(chef_bpf_add_object_commands)
                 ${CHEF_BPF_OBJ_EXTRA_FLAGS}
                 -c ${_source}
                 -o ${_object}
-            DEPENDS ${_source} ${CHEF_BPF_OBJ_VMLINUX_HEADER}
+            DEPENDS ${_source} ${CHEF_BPF_OBJ_VMLINUX_HEADER} ${CHEF_BPF_OBJ_DEPENDS}
             COMMENT "Building BPF object: ${_object}"
             VERBATIM
         )
@@ -227,7 +227,7 @@ endfunction()
 function(chef_bpf_add_program_commands)
     set(_options)
     set(_one_value_args CLANG BPFTOOL TARGET_ARCH OUTPUT_DIR VMLINUX_HEADER OUT_OBJECTS OUT_SKELETONS)
-    set(_multi_value_args SOURCES INCLUDE_DIRS EXTRA_FLAGS)
+    set(_multi_value_args SOURCES INCLUDE_DIRS EXTRA_FLAGS DEPENDS)
     cmake_parse_arguments(CHEF_BPF_PROG "${_options}" "${_one_value_args}" "${_multi_value_args}" ${ARGN})
 
     if(NOT CHEF_BPF_PROG_CLANG OR NOT CHEF_BPF_PROG_BPFTOOL OR NOT CHEF_BPF_PROG_TARGET_ARCH OR NOT CHEF_BPF_PROG_OUTPUT_DIR OR NOT CHEF_BPF_PROG_VMLINUX_HEADER OR NOT CHEF_BPF_PROG_OUT_OBJECTS OR NOT CHEF_BPF_PROG_OUT_SKELETONS)
@@ -240,6 +240,7 @@ function(chef_bpf_add_program_commands)
         OUTPUT_DIR "${CHEF_BPF_PROG_OUTPUT_DIR}"
         VMLINUX_HEADER "${CHEF_BPF_PROG_VMLINUX_HEADER}"
         SOURCES ${CHEF_BPF_PROG_SOURCES}
+        DEPENDS ${CHEF_BPF_PROG_DEPENDS}
         INCLUDE_DIRS ${CHEF_BPF_PROG_INCLUDE_DIRS}
         EXTRA_FLAGS ${CHEF_BPF_PROG_EXTRA_FLAGS}
         OUT_OBJECTS _chef_bpf_program_objects

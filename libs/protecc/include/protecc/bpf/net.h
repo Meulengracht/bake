@@ -275,7 +275,7 @@ static __always_inline bool __protecc_bpf_net_select_action(
         }
         ri = *ri_ptr;
 
-        if (ri >= header->rule_count) {
+        if (ri >= PROTECC_BPF_MAX_NET_RULES || ri >= header->rule_count) {
             return false;
         }
 

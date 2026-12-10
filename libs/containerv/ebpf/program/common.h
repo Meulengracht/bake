@@ -85,7 +85,9 @@ static __always_inline u32 __resolve_dentry_path(char* buffer, struct dentry* de
     // NULL terminate the buffer to be safe
     buffer[PATH_BUFFER_SIZE - 1] = '\0';
 
-    bpf_for (i, 0, PATH_MAX_DEPTH) {
+    // Keep an explicit trip counter so the verifier can bound the changing path length.
+#pragma clang loop unroll(disable)
+    for (i = 0; i < PATH_MAX_DEPTH; i++) {
         __u32 ti = PATH_BUFFER_SIZE - pathLength - 1;
 
         // Exit if the path buffer is already full

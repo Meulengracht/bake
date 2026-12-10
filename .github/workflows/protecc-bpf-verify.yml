@@ -8,7 +8,7 @@ on:
 
 jobs:
   protecc-bpf-verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
@@ -48,3 +48,34 @@ jobs:
 
     - name: Run protecc eBPF verifier test
       run: sudo ctest --test-dir build -R '^protecc_bpf_verify$' --output-on-failure --timeout 120
+
+    - name: Verify the production LSM objects
+      run: |
+        set -euo pipefail
+        cmake --build build --target bpf_programs --config Release
+        echo "Runner image: ${ImageOS:?} ${ImageVersion:?}"
+        uname -r
+        clang --version
+        pkg-config --modversion libbpf
+        bpftool version
+        sudo grep -w bpf /sys/kernel/security/lsm
+
+        pins=$(sudo mktemp -d /sys/fs/bpf/chef-lsm-XXXXXX)
+        trap 'sudo find "$pins" -depth -delete' EXIT
+        for policy in fs net mount; do
+          log="$RUNNER_TEMP/$policy-lsm-verifier.log"
+          obj="build/libs/containerv/ebpf/program/bpf/$policy-lsm.bpf.o"
+          echo "Loading $policy LSM programs"
+          if ! { sudo bpftool -d prog loadall "$obj" "$pins/$policy"; } >"$log" 2>&1; then
+            tail -n 40 "$log" >&2
+            exit 1
+          fi
+        done
+
+    - name: Upload production verifier log on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: production-lsm-verifier
+        path: ${{ runner.temp }}/*-lsm-verifier.log
+        if-no-files-found: ignore

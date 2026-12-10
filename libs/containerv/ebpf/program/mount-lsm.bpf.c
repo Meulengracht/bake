@@ -86,7 +86,7 @@ static __always_inline int __read_user_or_kernel_string(
 	__u32       outSize,
 	__u32*      lenOut)
 {
-	int read;
+	__u64 length;
 
 	out[0] = '\0';
 	*lenOut = 0;
@@ -95,12 +95,13 @@ static __always_inline int __read_user_or_kernel_string(
 		return 0;
 	}
 
-	read = bpf_probe_read_str(out, outSize, in);
-	if (read <= 0) {
+	// Subtract the terminator before checking: zero and errors wrap out of range.
+	length = (__u64)bpf_probe_read_str(out, outSize, in) - 1;
+	if (length >= outSize) {
 		return -EACCES;
 	}
 
-	*lenOut = (__u32)(read - 1);
+	*lenOut = (__u32)length;
 	return 0;
 }
 

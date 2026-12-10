@@ -67,6 +67,13 @@ if(CLANG AND BPFTOOL_USABLE)
         OUTPUT_DIR "${BPF_OUTPUT_DIR}"
         VMLINUX_HEADER "${VMLINUX_HEADER}"
         SOURCES ${BPF_SOURCES}
+        DEPENDS ${BPF_SOURCE_DIR}/common.h
+                ${BPF_SOURCE_DIR}/common-net.h
+                ${BPF_SOURCE_DIR}/tracing.h
+                ${CMAKE_SOURCE_DIR}/libs/protecc/include/protecc/profile.h
+                ${CMAKE_SOURCE_DIR}/libs/protecc/include/protecc/bpf/path.h
+                ${CMAKE_SOURCE_DIR}/libs/protecc/include/protecc/bpf/net.h
+                ${CMAKE_SOURCE_DIR}/libs/protecc/include/protecc/bpf/mount.h
         INCLUDE_DIRS ${BPF_INCLUDE_DIRS}
         OUT_OBJECTS BPF_OBJECTS
         OUT_SKELETONS BPF_SKELETONS

@@ -108,6 +108,10 @@ if(PROTECC_BUILD_TESTS)
                     OUTPUT_DIR "${PROTECC_BPF_TEST_DIR}"
                     VMLINUX_HEADER "${PROTECC_BPF_VMLINUX}"
                     SOURCES ${PROTECC_BPF_SMOKE_SOURCES}
+                    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/include/protecc/profile.h
+                            ${CMAKE_CURRENT_SOURCE_DIR}/include/protecc/bpf/path.h
+                            ${CMAKE_CURRENT_SOURCE_DIR}/include/protecc/bpf/net.h
+                            ${CMAKE_CURRENT_SOURCE_DIR}/include/protecc/bpf/mount.h
                     INCLUDE_DIRS ${PROTECC_BPF_INCLUDE_DIRS}
                     OUT_OBJECTS PROTECC_BPF_SMOKE_OBJECTS
                 )
