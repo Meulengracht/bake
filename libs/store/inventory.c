@@ -130,6 +130,22 @@ static const char* __proof_origin_to_string(enum chef_package_proof_origin origi
     }
 }
 
+static char* __resolve_pack_path(const char* root, const char* path)
+{
+    const char* name = path;
+    const char* separator;
+
+    // The store is flat and can be mounted in a guest with different path separators.
+    while (name != NULL && (separator = strpbrk(name, "/\\")) != NULL) {
+        name = separator + 1;
+    }
+    if (name == NULL || !*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, ':') != NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return strpathcombine(root, name);
+}
+
 static int __parse_packs(struct store_inventory* inventory, json_t* packs)
 {
     size_t count = json_array_size(packs);
@@ -155,7 +171,11 @@ static int __parse_packs(struct store_inventory* inventory, json_t* packs)
         json_t* channel = json_object_get(pack, "channel");
         json_t* revision = json_object_get(pack, "revision");
 
-        inventory->packs[i].path = platform_strdup(json_string_value(path));
+        inventory->packs[i].path = __resolve_pack_path(inventory->path, json_string_value(path));
+        if (inventory->packs[i].path == NULL) {
+            VLOG_ERROR("inventory", "cannot resolve pack path at index %zu in store '%s'\n", i, inventory->path);
+            return -1;
+        }
         inventory->packs[i].publisher = platform_strdup(json_string_value(publisher));
         inventory->packs[i].package = platform_strdup(json_string_value(name));
         inventory->packs[i].platform = platform_strdup(json_string_value(platform));
@@ -291,18 +311,14 @@ static int __parse_proofs(struct store_inventory* inventory, json_t* proofs)
     return 0;
 }
 
-static int __parse_inventory(json_t* root, struct store_inventory** inventoryOut)
+static int __parse_inventory(struct store_inventory* inventory, json_t* root)
 {
-    struct store_inventory* inventory;
-    json_t*                 last_check;
-    json_t*                 member;
-    int                     status;
+    json_t* last_check;
+    json_t* member;
     VLOG_DEBUG("inventory", "__parse_inventory()\n");
 
-    inventory = __inventory_new();
     if (root == NULL) {
-        status = 0;
-        goto exit;
+        return 0;
     }
 
     last_check = json_object_get(root, "last_check");
@@ -311,23 +327,14 @@ static int __parse_inventory(json_t* root, struct store_inventory** inventoryOut
     }
 
     member = json_object_get(root, "packs");
-    if (member != NULL) {
-        status = __parse_packs(inventory, member);
-        if (status) {
-            goto exit;
-        }
+    if (member != NULL && __parse_packs(inventory, member) != 0) {
+        return -1;
     }
 
     member = json_object_get(root, "proofs");
     if (member != NULL) {
-        status = __parse_proofs(inventory, member);
-        if (status) {
-            goto exit;
-        }
+        return __parse_proofs(inventory, member);
     }
-
-exit:
-    *inventoryOut = inventory;
     return 0;
 }
 
@@ -362,17 +369,24 @@ int inventory_load(const char* path, struct store_inventory** inventoryOut)
     }
     free(filePath);
 
-    status = __parse_inventory(json, &inventory);
-    free(json);
+    inventory = __inventory_new();
+    if (inventory == NULL || (inventory->path = platform_strdup(path)) == NULL) {
+        VLOG_ERROR("inventory", "inventory_load: failed to allocate inventory for '%s'\n", path);
+        json_decref(json);
+        inventory_free(inventory);
+        return -1;
+    }
+
+    status = __parse_inventory(inventory, json);
+    json_decref(json);
 
     if (status) {
         VLOG_ERROR("inventory", "inventory_load: failed to parse the inventory, file corrupt??\n");
+        inventory_free(inventory);
         return -1;
     }
     VLOG_DEBUG("inventory", "inventory loaded, %i packs available\n", inventory->packs_count);
 
-    // store the base path of the inventory
-    inventory->path = platform_strdup(path);
     *inventoryOut = inventory;
     return 0;
 }

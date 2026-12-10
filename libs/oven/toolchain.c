@@ -127,6 +127,7 @@ int chef_toolchain_resolve(
 
     status = chef_package_manifest_load(packagePath, &toolchainOut->manifest);
     if (status != 0) {
+        VLOG_ERROR("toolchain", "failed to load toolchain manifest from '%s'\n", packagePath);
         goto cleanup;
     }
 

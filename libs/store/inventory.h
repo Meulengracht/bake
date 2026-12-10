@@ -30,9 +30,10 @@ struct store_inventory;
 /**
  * @brief Loads the inventory.json file from the path specified. The inventory
  * keeps state of what packs we keep in store, and when we last checked for new
- * versions
+ * versions. Pack files are resolved beside this inventory, even if it was
+ * written under a different host or guest mount path.
  * 
- * @param[In]  path         Path to the inventory.json
+ * @param[In]  path         Store directory containing inventory.json
  * @param[Out] inventoryOut A pointer to a inventory pointer where the loaded storage will be allocated to.
  * @return int 0 on success, otherwise -1 and errno will be set
  */
