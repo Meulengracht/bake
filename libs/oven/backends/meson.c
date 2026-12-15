@@ -269,7 +269,7 @@ int meson_build_main(struct oven_backend_data* data, union chef_backend_options*
     }
 
     // Install only after compilation has produced the configured build tree.
-    status = __command(data, "compile", "-C", data->arguments);
+    status = __command(data, "compile", "-C", NULL);
     if (status) {
         return status;
     }
