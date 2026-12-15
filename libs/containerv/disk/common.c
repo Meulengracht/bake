@@ -120,7 +120,7 @@ static void __curl_output_handler(const char* line, enum platform_spawn_output_t
     if (type == PLATFORM_SPAWN_OUTPUT_TYPE_STDOUT) {
         // just silence the curl output
     } else {
-        VLOG_ERROR("containerv[disk]", line);
+        fprintf(stderr, "containerv[disk]: %s\n", line);
     }
 }
 
