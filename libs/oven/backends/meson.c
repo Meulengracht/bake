@@ -246,7 +246,7 @@ static int __command(struct oven_backend_data* data, const char* command, const 
         goto cleanup;
     }
 
-    status = backend_run(data, "meson", &args, data->paths.build, NULL);
+    status = backend_run(data, "meson", &args, data->paths.source, NULL);
 
 cleanup:
     backend_args_destroy(&args);
