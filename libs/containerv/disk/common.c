@@ -115,6 +115,15 @@ int containerv_disk_write_marker(const char* marker_path)
     return fclose(marker);
 }
 
+static void __curl_output_handler(const char* line, enum platform_spawn_output_type type)
+{
+    if (type == PLATFORM_SPAWN_OUTPUT_TYPE_STDOUT) {
+        // just silence the curl output
+    } else {
+        VLOG_ERROR("containerv[disk]", line);
+    }
+}
+
 int containerv_disk_cache_archive(
     const char* cache_dir,
     const char* archive_name,
@@ -156,7 +165,14 @@ int containerv_disk_cache_archive(
         return -1;
     }
 
-    status = platform_spawn("curl", arguments, NULL, &(struct platform_spawn_options) {0});
+    status = platform_spawn(
+        "curl",
+        arguments,
+        NULL,
+        &(struct platform_spawn_options) {
+            .output_handler = __curl_output_handler
+        }
+    );
     if (status != 0) {
         (void)platform_unlink(archive_path);
         free(archive_path);
