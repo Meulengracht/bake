@@ -201,7 +201,6 @@ int meson_config_main(struct oven_backend_data* data, union chef_backend_options
 
     // Append directories and user options only after setup mode is selected.
     if (backend_args_add(&args, data->paths.build) != 0 ||
-        backend_args_add(&args, data->paths.source) != 0 ||
         backend_args_parse(&args, data->arguments) != 0 || __prefix_options(&args) != 0 ||
         backend_rewrite_prefix(&args, data->paths.install,
             backend_default_prefix(data->platform.target_platform, "/usr/local")) != 0 ||
@@ -209,7 +208,7 @@ int meson_config_main(struct oven_backend_data* data, union chef_backend_options
         goto cleanup;
     }
 
-    status = backend_run(data, "meson", &args, data->paths.build, NULL);
+    status = backend_run(data, "meson", &args, data->paths.source, NULL);
 
 cleanup:
     free(core);
@@ -260,12 +259,6 @@ int meson_build_main(struct oven_backend_data* data, union chef_backend_options*
 
     status = backend_validate(data);
     if (status != 0) {
-        return status;
-    }
-
-    // Configure the build tree before attempting to compile.
-    status = __command(data, "setup", NULL, data->arguments);
-    if (status) {
         return status;
     }
 
