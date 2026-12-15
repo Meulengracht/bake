@@ -264,7 +264,7 @@ int meson_build_main(struct oven_backend_data* data, union chef_backend_options*
     }
 
     // Configure the build tree before attempting to compile.
-    status = __command(data, "setup", NULL, NULL);
+    status = __command(data, "setup", NULL, data->arguments);
     if (status) {
         return status;
     }
