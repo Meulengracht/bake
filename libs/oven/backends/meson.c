@@ -220,15 +220,28 @@ cleanup:
 /**
  * @brief Run a Meson operation against the configured build directory.
  */
-static int __command(struct oven_backend_data* data, const char* command, const char* arguments)
+static int __command(struct oven_backend_data* data, const char* command, const char* extra, const char* arguments)
 {
     struct backend_args args = { 0 };
     int                 status;
 
     // Keep Meson's command, build directory, and recipe arguments together.
-    if (backend_args_add(&args, command) != 0 || backend_args_add(&args, "-C") != 0 ||
-        backend_args_add(&args, data->paths.build) != 0 ||
-        backend_args_parse(&args, arguments) != 0) {
+    if (backend_args_add(&args, command) != 0) {
+        status = -1;
+        goto cleanup;
+    }
+
+    if (extra != NULL && backend_args_add(&args, extra) != 0) {
+        status = -1;
+        goto cleanup;
+    }
+
+    if (backend_args_add(&args, data->paths.build) != 0) {
+        status = -1;
+        goto cleanup;
+    }
+
+    if (arguments != NULL && backend_args_parse(&args, arguments) != 0) {
         status = -1;
         goto cleanup;
     }
@@ -251,18 +264,18 @@ int meson_build_main(struct oven_backend_data* data, union chef_backend_options*
     }
 
     // Configure the build tree before attempting to compile.
-    status = __command(data, "setup", data->arguments);
+    status = __command(data, "setup", NULL, NULL);
     if (status) {
         return status;
     }
 
     // Install only after compilation has produced the configured build tree.
-    status = __command(data, "compile", data->arguments);
+    status = __command(data, "compile", "-C", data->arguments);
     if (status) {
         return status;
     }
 
-    return __command(data, "install", "--no-rebuild");
+    return __command(data, "install", "-C", "--no-rebuild");
 }
 
 int meson_clean_main(struct oven_backend_data* data, union chef_backend_options* options)
@@ -274,5 +287,5 @@ int meson_clean_main(struct oven_backend_data* data, union chef_backend_options*
     if (status != 0) {
         return status;
     }
-    return __command(data, "compile", "--clean");
+    return __command(data, "compile", "-C", "--clean");
 }
