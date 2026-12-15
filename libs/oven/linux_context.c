@@ -230,7 +230,7 @@ struct __bakelib_context* __bakelib_context_new(
     );
     
     context->build_ingredients_directory = strpathjoin(
-        "/chef", "build", 
+        "/chef", "ingredients", 
         context->build_platform, 
         context->build_architecture,
         NULL
