@@ -61,7 +61,9 @@ static int __handle_options(struct VaFs* vafsHandle, struct ingredient* ingredie
         return 0;
     }
 
-    ingredient->options = malloc(sizeof(struct ingredient_options));
+    // The options feature only stores non-empty fields, so the remaining
+    // members must be zeroed to be valid NULL string arrays.
+    ingredient->options = calloc(1, sizeof(struct ingredient_options));
     if (ingredient->options == NULL) {
         return -1;
     }
@@ -158,6 +160,20 @@ static struct chef_package* __duplicate_package(const struct chef_package_manife
     return package;
 }
 
+static void __ingredient_options_delete(struct ingredient_options* options)
+{
+    if (options == NULL) {
+        return;
+    }
+
+    strsplit_free(options->bin_dirs);
+    strsplit_free(options->inc_dirs);
+    strsplit_free(options->lib_dirs);
+    strsplit_free(options->compiler_flags);
+    strsplit_free(options->linker_flags);
+    free(options);
+}
+
 static void __ingredient_delete(struct ingredient* ingredient)
 {
     if (ingredient == NULL) {
@@ -166,6 +182,7 @@ static void __ingredient_delete(struct ingredient* ingredient)
 
     chef_package_free(ingredient->package);
     chef_version_free(ingredient->version);
+    __ingredient_options_delete(ingredient->options);
     vafs_directory_reader_close(ingredient->root_reader);
     vafs_reader_close(ingredient->vafs);
     chef_vafs_codec_context_destroy(ingredient->codec_context);
