@@ -116,7 +116,7 @@ int platform_symlink(const char* path, const char* target, int directory)
 
 	status = symlink(target, path);
 	if (status) {
-		fprintf(stderr, "symlink: failed to link\n");
+		fprintf(stderr, "symlink: failed to link: %i\n", errno);
         // ignore it if it exists, in theory we would like to 'update it' if 
         // exists, but for now just ignore
         if (errno == EEXIST) {
