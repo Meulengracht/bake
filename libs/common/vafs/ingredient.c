@@ -320,6 +320,13 @@ static int __extract_file(
     return platform_chmod(path, metadata.Mode & 07777u);
 }
 
+static int __path_is_directory(const char* path)
+{
+    struct platform_stat st;
+
+    return (path != NULL && platform_stat(path, &st) == 0 && st.type == PLATFORM_FILETYPE_DIRECTORY) ? 1 : 0;
+}
+
 static int __extract_directory(
     struct VaFsDirectoryReader* directoryHandle,
     const char*                 root,
@@ -332,9 +339,9 @@ static int __extract_directory(
     char*            filepathBuffer;
 
     // ensure the directory exists
-    if (strlen(path)) {
-        if (platform_mkdir(path) && errno != EEXIST) {
-            fprintf(stderr, "__extract_directory: unable to create directory %s\n", path);
+    if (strlen(path) && !__path_is_directory(path)) {
+        if (platform_mkdir(path)) {
+            fprintf(stderr, "__extract_directory: unable to create directory %s (%s)\n", path, strerror(errno));
             return -1;
         }
     }

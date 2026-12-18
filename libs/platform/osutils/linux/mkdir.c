@@ -70,6 +70,12 @@ int platform_mkdir(const char* path)
         ccpath[length - 1] = 0;
     }
 
+    // protect against empty path or root path
+    if (ccpath[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+
     for (p = ccpath + 1; *p; p++) {
         if (*p == '/') {
             *p = 0;
