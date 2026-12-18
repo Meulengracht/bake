@@ -333,7 +333,7 @@ static int __extract_directory(
 
     // ensure the directory exists
     if (strlen(path)) {
-        if (platform_mkdir(path)) {
+        if (platform_mkdir(path) && errno != EEXIST) {
             fprintf(stderr, "__extract_directory: unable to create directory %s\n", path);
             return -1;
         }
