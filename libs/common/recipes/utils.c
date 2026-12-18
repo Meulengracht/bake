@@ -320,22 +320,69 @@ static int __add_maybe_package(struct recipe* recipe, const char* package)
     return 0;
 }
 
+static struct __implicit_mapping {
+    const char* host_platform;
+    const char* package;
+    const char* ingredient;
+} g_implicit_mappings[] = {
+    { "linux", "cmake", "cmake" },
+    { "linux", "meson", "meson" },
+    { "linux", "ninja-build", "ninja" },
+    { NULL, NULL, NULL }
+};
+
+static struct __implicit_packages {
+    const char*  host_platform;
+    const char*  system;
+    const char** packages;
+} g_implicit_packages[] = {
+    { "linux", "cmake", (const char*[]){"build-essential", "cmake", NULL} },
+    { "linux", "ninja", (const char*[]){"build-essential", "ninja-build", NULL} },
+    { "linux", "python", (const char*[]){"build-essential", "python3", "python3-pip", "python3-setuptools", "python3-wheel", "python-is-python3", NULL} },
+    { "linux", "meson", (const char*[]){"build-essential", "python3", "ninja-build", "meson", NULL} },
+    { NULL, NULL, NULL }
+};
+
+static int __has_host_ingredient(struct recipe* recipe, const char* name)
+{
+    struct list_item* item;
+
+    list_foreach(&recipe->environment.host.ingredients, item) {
+        struct recipe_ingredient* ing = (struct recipe_ingredient*)item;
+        const char*               pkgName;
+
+        if (ing->name == NULL) {
+            continue;
+        }
+        if (strcmp(ing->name, name) == 0) {
+            return 1;
+        }
+
+        // Match publisher/package names by their package component.
+        pkgName = strrchr(ing->name, '/');
+        if (pkgName != NULL && strcmp(pkgName + 1, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int __is_provided_by_host_ingredient(struct recipe* recipe, const char* hostPlatform, const char* package)
+{
+    for (struct __implicit_mapping* m = g_implicit_mappings; m->host_platform != NULL; ++m) {
+        if (!strcmp(m->host_platform, hostPlatform) && !strcmp(m->package, package)) {
+            if (__has_host_ingredient(recipe, m->ingredient)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int __discover_implicit_packages(struct recipe* recipe)
 {
     struct list_item* i, *j;
     int               status;
-
-    // if we are using host ingredients then maybe not
-    // discover implicitly?
-    if (recipe->environment.host.ingredients.count > 0) {
-        return 0;
-    }
-
-    // always add build-essential
-    status = __add_maybe_package(recipe, "build-essential");
-    if (status) {
-        return -1;
-    }
 
     // handle implicit packages for parts
     list_foreach(&recipe->parts, i) {
@@ -358,20 +405,22 @@ static int __discover_implicit_packages(struct recipe* recipe)
         list_foreach(&part->steps, j) {
             struct recipe_step* step = (struct recipe_step*)j;
 
-            if (!strcmp(step->system, "cmake")) {
-                status = __add_maybe_package(recipe, "cmake");
-                if (status) {
-                    return -1;
-                }
-            } else if (!strcmp(step->system, "ninja")) {
-                status = __add_maybe_package(recipe, "ninja-build");
-                if (status) {
-                    return -1;
-                }
-            } else if (!strcmp(step->system, "meson")) {
-                status = __add_maybe_package(recipe, "meson");
-                if (status) {
-                    return -1;
+            // if there is no system, skip
+            if (step->system == NULL) {
+                continue;
+            }
+
+            for (struct __implicit_packages* p = g_implicit_packages; p->host_platform != NULL; ++p) {
+                if (!strcmp(p->host_platform, CHEF_PLATFORM_STR) && !strcmp(p->system, step->system)) {
+                    for (const char** pkg = p->packages; *pkg != NULL; ++pkg) {
+                        if (__is_provided_by_host_ingredient(recipe, CHEF_PLATFORM_STR, *pkg)) {
+                            continue;
+                        }
+                        status = __add_maybe_package(recipe, *pkg);
+                        if (status) {
+                            return -1;
+                        }
+                    }
                 }
             }
         }

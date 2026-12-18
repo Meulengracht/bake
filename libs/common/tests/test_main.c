@@ -36,6 +36,7 @@ extern int test_recipe_full(void);
 
 extern int test_recipe_combined_build(void);
 extern int test_recipe_invalid_configure(void);
+extern int test_recipe_implicit_packages(void);
 
 // image parser tests
 extern int test_image_mbr_minimal(void);
@@ -51,6 +52,7 @@ extern int test_image_full(void);
 extern int test_package_manifest_application_roundtrip(void);
 extern int test_package_image_empty_and_symlink_only(void);
 extern int test_package_manifest_ingredient_roundtrip(void);
+extern int test_package_manifest_ingredient_empty_options(void);
 extern int test_package_manifest_toolchain_roundtrip(void);
 extern int test_package_manifest_rejects_malformed_toolchain_metadata(void);
 
@@ -77,6 +79,7 @@ static const test_case_t tests[] = {
 
     {"Recipe: combined build", test_recipe_combined_build},
     {"Recipe: invalid configure", test_recipe_invalid_configure},
+    {"Recipe: implicit packages", test_recipe_implicit_packages},
 
     // image tests
     {"Image: MBR minimal",          test_image_mbr_minimal},
@@ -92,6 +95,7 @@ static const test_case_t tests[] = {
     {"Package image: empty and symlink-only", test_package_image_empty_and_symlink_only},
     {"Package manifest: application roundtrip", test_package_manifest_application_roundtrip},
     {"Package manifest: ingredient roundtrip", test_package_manifest_ingredient_roundtrip},
+    {"Package manifest: ingredient empty options", test_package_manifest_ingredient_empty_options},
     {"Package manifest: toolchain roundtrip", test_package_manifest_toolchain_roundtrip},
     {"Package manifest: malformed toolchain metadata", test_package_manifest_rejects_malformed_toolchain_metadata},
 };

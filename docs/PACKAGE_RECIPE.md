@@ -132,6 +132,28 @@ An explicit `CONFIG_SITE` environment value takes precedence. Compiler selection
 and Autoconf `--host`/`--build` settings remain recipe responsibilities. Autoconf's
 compiler flag expansion still requires ingredient paths without whitespace.
 
+### Python steps
+
+Python packages (using `pyproject.toml` or `setup.py`) build and install into
+Chef's staging directory with a single `build` step:
+
+```yaml
+steps:
+  - name: build
+    type: build
+    system: python
+```
+
+Chef copies the step's source tree into a writable directory under the recipe
+build folder (keeping read-only project mounts intact) and runs
+`python3 -m pip install` (`python -m pip install` on Windows) with
+`--no-build-isolation`, `--no-deps`, `--ignore-installed`,
+`--root=<INSTALL_PREFIX>`, and `--prefix=/usr` on Linux (`Program Files` on
+Windows). Additional pip options can be passed through `arguments`; explicit
+`--root` or `--target` paths are staged under `INSTALL_PREFIX`, while `--prefix`
+remains logical relative to `--root`. Clean removes the backend's staged source
+and temporary pip directories under the build directory.
+
 ### Meson steps
 
 Meson uses an explicit generate step followed by a build step:
@@ -319,7 +341,7 @@ recipes:
       ###########################
       # system - Required
       #    generate-values: {autotools, autoconf, cmake, meson}
-      #    build-values:    {cmake, autotools, autoconf, make, ninja, meson}
+      #    build-values:    {cmake, autotools, autoconf, make, ninja, meson, python}
       #    script-values:   <none>
       #
       # CMake and Autotools build steps configure, build, and install.

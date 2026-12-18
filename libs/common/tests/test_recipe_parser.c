@@ -915,3 +915,82 @@ int test_recipe_invalid_configure(void)
     }
     return 0;
 }
+
+static int __list_contains(struct list* list, const char* value)
+{
+    struct list_item* item;
+
+    list_foreach(list, item) {
+        struct list_item_string* entry = (struct list_item_string*)item;
+        if (strcmp(entry->value, value) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int test_recipe_implicit_packages(void)
+{
+    struct recipe* recipe = NULL;
+
+    // Script steps without a system must not crash postprocessing.
+    const char* script_yaml =
+        "name: script-test\nauthor: Test\nemail: test@test.com\nversion: 1.0.0\n"
+        "recipes:\n- name: app\n  steps:\n"
+        "  - name: run\n    type: script\n    script: |\n      -- noop\n"
+        "packs:\n- name: script-test\n  summary: Test\n  type: ingredient\n";
+    TEST_ASSERT(__parse_recipe(script_yaml, &recipe) == 0, "script recipe should parse");
+    recipe_destroy(recipe);
+    recipe = NULL;
+
+#ifdef CHEF_ON_LINUX
+    // Python backend adds build-essential, python3, pip, setuptools, wheel, python-is-python3.
+    const char* python_yaml =
+        "name: py-test\nauthor: Test\nemail: test@test.com\nversion: 1.0.0\n"
+        "recipes:\n- name: app\n  steps:\n"
+        "  - name: build\n    type: build\n    system: python\n"
+        "packs:\n- name: py-test\n  summary: Test\n  type: ingredient\n";
+    TEST_ASSERT(__parse_recipe(python_yaml, &recipe) == 0, "python recipe should parse");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "build-essential"), "python needs build-essential");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python3"), "python needs python3");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python3-pip"), "python needs python3-pip");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python3-setuptools"), "python needs python3-setuptools");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python3-wheel"), "python needs python3-wheel");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python-is-python3"), "python needs python-is-python3");
+    recipe_destroy(recipe);
+    recipe = NULL;
+
+    // Meson without host ingredient installs build-essential, python3, ninja-build, and meson.
+    const char* meson_yaml =
+        "name: meson-test\nauthor: Test\nemail: test@test.com\nversion: 1.0.0\n"
+        "recipes:\n- name: app\n  steps:\n"
+        "  - name: build\n    type: build\n    system: meson\n"
+        "packs:\n- name: meson-test\n  summary: Test\n  type: ingredient\n";
+    TEST_ASSERT(__parse_recipe(meson_yaml, &recipe) == 0, "meson recipe should parse");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "build-essential"), "meson needs build-essential");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python3"), "meson needs python3");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "ninja-build"), "meson needs ninja-build");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "meson"), "meson needs apt meson when not provided");
+    recipe_destroy(recipe);
+    recipe = NULL;
+
+    // Meson provided as a host ingredient skips apt meson while keeping python3 and ninja-build.
+    const char* meson_ing_yaml =
+        "name: meson-ing-test\nauthor: Test\nemail: test@test.com\nversion: 1.0.0\n"
+        "environment:\n"
+        "  host:\n"
+        "    ingredients:\n"
+        "    - name: vali/meson\n"
+        "      channel: devel\n"
+        "recipes:\n- name: app\n  steps:\n"
+        "  - name: build\n    type: build\n    system: meson\n"
+        "packs:\n- name: meson-ing-test\n  summary: Test\n  type: ingredient\n";
+    TEST_ASSERT(__parse_recipe(meson_ing_yaml, &recipe) == 0, "meson host-ingredient recipe should parse");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "build-essential"), "meson ingredient still needs build-essential");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "python3"), "meson ingredient still needs python3");
+    TEST_ASSERT(__list_contains(&recipe->environment.host.packages, "ninja-build"), "meson ingredient still needs ninja-build");
+    TEST_ASSERT(!__list_contains(&recipe->environment.host.packages, "meson"), "apt meson must be skipped when provided by host ingredient");
+    recipe_destroy(recipe);
+#endif
+    return 0;
+}

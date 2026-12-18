@@ -12,6 +12,8 @@ CDIMAGE_RELEASES=22,24,26
 
 WORK_DIRECTORY="/tmp/chef-base-update"
 
+echo "Generating images in ${WORK_DIRECTORY}"
+
 # Expect to run on the host are lxd containers named
 # 22-04, 24-04 and 26-04 that we can build in
 
@@ -61,6 +63,10 @@ do
     # Copy bakectl and pid1d
     lxc file pull "${LXD_NAME}/tmp/chef-build/bin/bakectl" "${WORK_DIRECTORY}/rootfs/usr/bin"
     lxc file pull "${LXD_NAME}/tmp/chef-build/bin/pid1d" "${WORK_DIRECTORY}/rootfs/usr/bin"
+
+    # Chroot into it and do an apt-update & apt-upgrade
+    # We do this to mitigate the time spent for bake to do the same
+    chroot "${WORK_DIRECTORY}/rootfs" /bin/bash -c "apt-get update && apt-get -y upgrade"
 
     # Repack the base image and remove the rootfs folder
     # We do not include the subversion as it's not interesting for the final image

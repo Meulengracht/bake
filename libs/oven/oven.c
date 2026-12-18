@@ -36,6 +36,7 @@ static struct oven_backend g_backends[] = {
     { "meson",     meson_config_main, meson_build_main, meson_clean_main },
     { "make",      NULL,              make_build_main,  make_clean_main },
     { "ninja",     NULL,              ninja_build_main, ninja_clean_main },
+    { "python",    NULL,              python_build_main, python_clean_main },
 };
 
 static struct oven_context g_oven = { 0 };

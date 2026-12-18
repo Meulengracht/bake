@@ -62,6 +62,10 @@ if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_recipe_workflow.py
                 $<TARGET_FILE:oven_recipe_test_driver> ${CMAKE_COMMAND})
         set_tests_properties(oven_recipe_workflow PROPERTIES TIMEOUT 120)
+        add_test(NAME oven_python_backend
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python_backend.py
+                $<TARGET_FILE:oven_recipe_test_driver>)
+        set_tests_properties(oven_python_backend PROPERTIES TIMEOUT 120)
     endif()
 endif()
 

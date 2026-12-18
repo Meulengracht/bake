@@ -6,3 +6,4 @@ add_library(platform-ioutils STATIC
     writefile.c
 )
 target_include_directories(platform-ioutils PRIVATE ../include)
+target_link_libraries(platform-ioutils PRIVATE platform-osutils platform-strutils)

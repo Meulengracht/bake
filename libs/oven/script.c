@@ -55,12 +55,18 @@ const struct luaL_Reg g_subsystem_namespace[] = {
     { NULL, NULL },
 };
 
+int __paths_project(lua_State* vm) {
+    lua_pushstring(vm, __oven_instance()->paths.project_root);
+    return 1;
+}
+
 int __paths_install(lua_State* vm) {
     lua_pushstring(vm, __oven_instance()->paths.install_root);
     return 1;
 }
 
 const struct luaL_Reg g_paths_namespace[] = {
+    { "project",   __paths_project },
     { "install",   __paths_install },
 
     // EOT

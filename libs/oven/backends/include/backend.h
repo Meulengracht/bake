@@ -148,6 +148,7 @@ extern int cmake_build_main(struct oven_backend_data* data, union chef_backend_o
 extern int make_build_main(struct oven_backend_data* data, union chef_backend_options* options);
 extern int meson_build_main(struct oven_backend_data* data, union chef_backend_options* options);
 extern int ninja_build_main(struct oven_backend_data* data, union chef_backend_options* options);
+extern int python_build_main(struct oven_backend_data* data, union chef_backend_options* options);
 
 //****************************************************************************//
 // Clean backend entries                                                      //
@@ -156,5 +157,6 @@ extern int cmake_clean_main(struct oven_backend_data* data, union chef_backend_o
 extern int make_clean_main(struct oven_backend_data* data, union chef_backend_options* options);
 extern int meson_clean_main(struct oven_backend_data* data, union chef_backend_options* options);
 extern int ninja_clean_main(struct oven_backend_data* data, union chef_backend_options* options);
+extern int python_clean_main(struct oven_backend_data* data, union chef_backend_options* options);
 
 #endif //!__LIBOVEN_BACKEND_H__

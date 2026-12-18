@@ -5,6 +5,7 @@ add_library(oven-backends STATIC
     make.c
     meson.c
     ninja.c
+    python.c
 )
 
 target_include_directories(oven-backends PRIVATE ../include)

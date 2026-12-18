@@ -224,6 +224,8 @@ int main(int argc, char** argv, char** envp)
     CHECK(make_clean_main(NULL, NULL));
     CHECK(ninja_build_main(NULL, NULL));
     CHECK(ninja_clean_main(NULL, NULL));
+    CHECK(python_build_main(NULL, NULL));
+    CHECK(python_clean_main(NULL, NULL));
     CHECK(cmake_clean_main(NULL, NULL));
 
     puts("Backend arguments passed");

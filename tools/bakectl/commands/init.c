@@ -224,7 +224,12 @@ static int __write_resources(struct __bakelib_context* context)
     return status;
 }
 
-static int __setup_ingredient(struct __bakelib_context* context, struct list* ingredients, const char* hostPath)
+static int __setup_ingredient(
+    struct __bakelib_context* context,
+    struct list*              ingredients,
+    const char*               platform,
+    const char*               architecture,
+    const char*               hostPath)
 {
     struct list_item* i;
     int               status;
@@ -243,8 +248,8 @@ static int __setup_ingredient(struct __bakelib_context* context, struct list* in
         status = store_package_path(&(struct store_package) {
             .name = ri->name,
             .channel = ri->channel,
-            .arch = context->build_architecture,
-            .platform = context->build_platform
+            .arch = architecture,
+            .platform = platform
         }, &path);
         if (status) {
             VLOG_ERROR("bakectl", "__setup_ingredients: failed to find ingredient in store %s\n", ri->name);
@@ -418,7 +423,13 @@ static int __setup_ingredients(struct __bakelib_context* context)
     }
 
     VLOG_DEBUG("bakectl", "__setup_ingredients: setting up host ingredients\n");
-    status = __setup_ingredient(context, &context->recipe->environment.host.ingredients, "/");
+    status = __setup_ingredient(
+        context,
+        &context->recipe->environment.host.ingredients,
+        CHEF_PLATFORM_STR,
+        CHEF_ARCHITECTURE_STR,
+        "/"
+    );
     if (status) {
         return status;
     }
@@ -430,13 +441,25 @@ static int __setup_ingredients(struct __bakelib_context* context)
     }
 
     VLOG_DEBUG("bakectl", "__setup_ingredients: setting up build ingredients\n");
-    status = __setup_ingredient(context, &context->recipe->environment.build.ingredients, context->build_ingredients_directory);
+    status = __setup_ingredient(
+        context,
+        &context->recipe->environment.build.ingredients,
+        context->build_platform,
+        context->build_architecture,
+        context->build_ingredients_directory
+    );
     if (status) {
         return status;
     }
 
     VLOG_DEBUG("bakectl", "__setup_ingredients: setting up runtime ingredients\n");
-    status = __setup_ingredient(context, &context->recipe->environment.runtime.ingredients, context->install_directory);
+    status = __setup_ingredient(
+        context,
+        &context->recipe->environment.runtime.ingredients,
+        context->build_platform,
+        context->build_architecture,
+        context->install_directory
+    );
     if (status) {
         return status;
     }
@@ -603,15 +626,15 @@ int init_main(int argc, char** argv, struct __bakelib_context* context, struct b
         goto cleanup;
     }
 
-    status = __update_ingredients(context);
-    if (status) {
-        VLOG_ERROR("bakectl", "failed to setup/refresh kitchen ingredients\n");
-        goto cleanup;
-    }
-
     status = __update_packages(context);
     if (status) {
         VLOG_ERROR("bakectl", "failed to install/update rootfs packages\n");
+        goto cleanup;
+    }
+
+    status = __update_ingredients(context);
+    if (status) {
+        VLOG_ERROR("bakectl", "failed to setup/refresh kitchen ingredients\n");
         goto cleanup;
     }
 

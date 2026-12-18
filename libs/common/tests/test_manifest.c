@@ -16,6 +16,7 @@
  *
  */
 
+#include <chef/ingredient.h>
 #include <chef/package_image.h>
 #include <chef/platform.h>
 #include <chef/utils_vafs.h>
@@ -314,6 +315,53 @@ int test_package_manifest_ingredient_roundtrip(void)
     TEST_ASSERT(strcmp(loaded->ingredient.linker_flags.values[0], "-ldemo") == 0, "linker flag should match");
 
     chef_package_manifest_free(loaded);
+    return 0;
+}
+
+int test_package_manifest_ingredient_empty_options(void)
+{
+    static const char* binDirs[] = {"bin"};
+    struct chef_package_manifest manifest = {
+        .name = "ingredient/empty-options",
+        .platform = "linux",
+        .architecture = "amd64",
+        .type = CHEF_PACKAGE_TYPE_INGREDIENT,
+        .base = "core/base",
+        .summary = "Ingredient with partial options",
+        .description = "Only bin dirs are set",
+        .version = { 1, 0, 0, 0, NULL, 0, NULL },
+        .ingredient = {
+            { binDirs, 1 },
+            { NULL, 0 },
+            { NULL, 0 },
+            { NULL, 0 },
+            { NULL, 0 },
+        },
+    };
+    struct ingredient* ingredient = NULL;
+    char               inputDir[PATH_MAX];
+    char               path[PATH_MAX];
+    int                status;
+
+    TEST_ASSERT(__create_temp_paths(&inputDir[0], sizeof(inputDir), &path[0], sizeof(path)) == 0, "temp path should be created");
+    TEST_ASSERT(__create_test_input_dir(&inputDir[0]) == 0, "input directory should be created");
+    status = __write_manifest_file(&inputDir[0], &path[0], &manifest);
+    TEST_ASSERT(status == 0, "manifest write should succeed");
+
+    status = ingredient_open(&path[0], &ingredient);
+    __remove_test_input_dir(&inputDir[0]);
+    remove(&path[0]);
+    TEST_ASSERT(status == 0, "ingredient open should succeed");
+    TEST_ASSERT(ingredient->options != NULL, "options should be present");
+    TEST_ASSERT(ingredient->options->bin_dirs != NULL, "bin dirs should be present");
+    TEST_ASSERT(strcmp(ingredient->options->bin_dirs[0], "bin") == 0, "bin dir should match");
+    TEST_ASSERT(ingredient->options->bin_dirs[1] == NULL, "bin dirs should be terminated");
+    TEST_ASSERT(ingredient->options->inc_dirs == NULL, "empty inc dirs should be NULL");
+    TEST_ASSERT(ingredient->options->lib_dirs == NULL, "empty lib dirs should be NULL");
+    TEST_ASSERT(ingredient->options->compiler_flags == NULL, "empty compiler flags should be NULL");
+    TEST_ASSERT(ingredient->options->linker_flags == NULL, "empty linker flags should be NULL");
+
+    ingredient_close(ingredient);
     return 0;
 }
 
